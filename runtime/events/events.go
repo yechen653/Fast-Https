@@ -37,6 +37,7 @@ func HandleEvent(l *listener.Listener, conn net.Conn, ctx context.Context) {
 		return
 	}
 
+	reqCount := 0
 	for {
 		select {
 		case <-ctx.Done():
@@ -50,6 +51,14 @@ func HandleEvent(l *listener.Listener, conn net.Conn, ctx context.Context) {
 
 			// parse failure and read timeout share this exit
 			if parseRequest(ev, fif) != 1 {
+				return
+			}
+
+			reqCount++
+			// keep-alive 复用连接上的后续请求必须复检黑名单与全局限流（S-12b），
+			// 防止运行期被封禁的 IP 借助已建立的长连接持续绕过连接级拦截。
+			if reqCount > 1 && !fif.Fif.ConnFilter(ev) {
+				metrics.NoteRejected()
 				return
 			}
 

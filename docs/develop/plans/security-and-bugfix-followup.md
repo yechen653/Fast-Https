@@ -38,8 +38,8 @@
 - [x] **S-09b** [High] `Connection: close` 上游的 chunked 响应未解码 — `modules/proxy/event_proxy.go:308-312` 进入 `ReadConnectionClose.proxyReadAll()` — 解码后再写缓存与客户端。
 - [x] **S-09c** [High] 上游读取的内存上限未覆盖所有分支 — `modules/proxy/proxy_read.go:105,165,218,299,329` 已有部分检查 — 对头部读取与 close 分支补上限并加用例。
 - [ ] **S-11a** [High] ACME 证书路径与自定义 `ssl_certificate` 的对齐未确认 — `modules/certmanager/sync.go:24-56` — 补“自定义证书路径 + 多域名 + ACME”组合用例。
-- [ ] **S-12a** [High] Location 限流超容量时直接放行 — `modules/safe/counts.go:122-124` `if cl.num > cl.size { return true }` — 改为淘汰最旧条目或拒绝（fail-closed），并计数。
-- [ ] **S-12b** [High] keep-alive 与 H2 流上是否按请求复检限流/黑名单未确认 — 调用链 `runtime/filters` → `modules/safe` — 补“同一连接多请求被封禁后仍放行”用例。
+- [x] **S-12a** [High] Location 限流超容量时直接放行 — `modules/safe/counts.go:122-124` `if cl.num > cl.size { return true }` — 改为淘汰最旧条目或拒绝（fail-closed），并计数。
+- [x] **S-12b** [High] keep-alive 与 H2 流上是否按请求复检限流/黑名单未确认 — 调用链 `runtime/filters` → `modules/safe` — 补“同一连接多请求被封禁后仍放行”用例。
 - [ ] **S-13a** [High] 陈旧锁仍会被直接删除，存在接管竞态 — `management/state/dir.go:168-170` — 改用 OS 文件锁（与技术债 MGT-001 同一项）。
 - [ ] **S-13b** [High] 同 PID 直接重入，进程内多协程不互斥 — `management/state/dir.go:173-176` — 增加进程内互斥（与 MGT-003 同一项）。
 - [ ] **S-14a** [High] `ImportLocalCA` 未做 PEM/X.509 校验，也未用绝对路径定位 `powershell`/`certutil` — `desktop/internal/view/cert_trust.go:88-107` — 导入前解析证书并确认是 CA；用 `%SystemRoot%` 下绝对路径（与 DSK-001 合并处理）。

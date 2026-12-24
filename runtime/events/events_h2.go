@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/net/http2"
@@ -114,9 +115,10 @@ func H2HandleEvent(l *listener.Listener, conn net.Conn, ctx context.Context) {
 // h2Handler 把 http.Request 翻译成既有的 core.Event，并把模块写出的
 // response.Response 序列化回 http.ResponseWriter。
 type h2Handler struct {
-	lis  *listener.Listener
-	conn net.Conn
-	fif  *filters.Filter
+	lis         *listener.Listener
+	conn        net.Conn
+	fif         *filters.Filter
+	firstStream atomic.Bool
 }
 
 // ServeHTTP 把一条 HTTP/2 流转成 Event 交给 EventHandler。
@@ -168,6 +170,16 @@ func (h *h2Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	out := &h2ResponseWriter{w: w, req: r}
 	ev.EventWrite = func(ev *core.Event, _ []byte) error { return out.write(ev) }
+
+	// HTTP/2 长连接上的后续流复检黑名单与全局限流（S-12b），
+	// 防止运行期被封禁的 IP 借助已建立的多路复用连接持续发请求。
+	if !h.firstStream.CompareAndSwap(false, true) && !h.fif.Fif.ConnFilter(ev) {
+		metrics.NoteRejected()
+		if !out.written {
+			w.WriteHeader(http.StatusForbidden)
+		}
+		return
+	}
 
 	EventHandler(ev, h.fif)
 

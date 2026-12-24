@@ -23,12 +23,21 @@ type countIP struct {
 }
 
 type CountLimit struct {
-	size      int
-	rate      int
-	num       int
-	mu        sync.RWMutex
-	gMap      map[string]countIP
-	lastSweep int // 上次过期清扫的 Unix 秒，每秒至多一次
+	size            int
+	rate            int
+	num             int
+	mu              sync.RWMutex
+	gMap            map[string]countIP
+	lastSweep       int // 上次过期清扫的 Unix 秒，每秒至多一次
+	capacityRejects atomic.Int64
+}
+
+// CapacityRejects 返回因限流表满容量（fail-closed）被拒绝的累计次数。
+func (cl *CountLimit) CapacityRejects() int64 {
+	if cl == nil {
+		return 0
+	}
+	return cl.capacityRejects.Load()
 }
 
 func countsInit() {
@@ -119,22 +128,26 @@ func (cl *CountLimit) Insert(ipstr string) bool {
 	now := int(time.Now().Unix())
 	cl.sweepExpired(now)
 
-	if cl.num > cl.size {
-		return true
+	// 已在表中的 IP 无论表是否已满都必须按既有计数器限流，
+	// 防止表满后老 IP 绕过限流或被误伤。
+	if a, ok := cl.gMap[ipstr]; ok {
+		flag := a.Allow(ipstr)
+		cl.gMap[ipstr] = a
+		return flag
 	}
 
-	a, ok := cl.gMap[ipstr]
-	if !ok {
-		// 如果键不存在，初始化 countIP 结构体值；
-		// 当前请求即计数 1，与 Allow 的"先比较后自增"语义一致
-		cl.gMap[ipstr] = countIP{now, now + defaultTimeLength, 1, cl.rate}
-		cl.num++
-		return true
+	// 表满时对新 IP 采用 fail-closed 策略直接拒绝并计数（S-12a），
+	// 避免海量随机 IP 填满表后导致整条限流规则失效。
+	if cl.size > 0 && cl.num >= cl.size {
+		cl.capacityRejects.Add(1)
+		return false
 	}
 
-	flag := a.Allow(ipstr)
-	cl.gMap[ipstr] = a
-	return flag
+	// 如果键不存在，初始化 countIP 结构体值；
+	// 当前请求即计数 1，与 Allow 的"先比较后自增"语义一致
+	cl.gMap[ipstr] = countIP{now, now + defaultTimeLength, 1, cl.rate}
+	cl.num++
+	return true
 }
 
 // sweepExpired 删除不活跃 IP 的条目，防止 map 无界增长：

@@ -5,15 +5,18 @@ import (
 	"errors"
 	"fast-https/config"
 	"fast-https/core"
+	"fast-https/runtime/filters"
 	"fast-https/runtime/listener"
 	"fast-https/runtime/request"
 	"fast-https/runtime/response"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -193,4 +196,112 @@ func TestH2FillRequestSkipsEmptyDeleteBody(t *testing.T) {
 	if !body.closed {
 		t.Fatal("expected empty DELETE body to be closed without reading")
 	}
+}
+
+// TestKeepAliveAndH2RecheckBlacklistMidConnection 回归 S-12b：
+// 同一条 keep-alive 连接或 HTTP/2 连接在运行期间被拉黑后，后续请求必须被拦截。
+func TestKeepAliveAndH2RecheckBlacklistMidConnection(t *testing.T) {
+	var banned atomic.Bool
+	prevServices := core.Services{}
+	core.SetServices(core.Services{
+		RejectConn: func(ev *core.Event) bool {
+			if !banned.Load() {
+				return false
+			}
+			ev.RR.Res = response.ResponseInit()
+			ev.RR.Res.FirstLine = "HTTP/1.1 403 Forbidden"
+			ev.RR.Res.Headers["Content-Length"] = "6"
+			ev.RR.Res.Headers["Connection"] = "close"
+			ev.RR.Res.Body = []byte("banned")
+			ev.WriteResponseClose(nil)
+			return true
+		},
+	})
+	t.Cleanup(func() { core.SetServices(prevServices) })
+
+	const kaType uint16 = 97
+	core.RegisterHandler(int(kaType),
+		func(_ *listener.ListenCfg, _ *core.Event) bool { return true },
+		func(_ *listener.ListenCfg, ev *core.Event) {
+			ev.RR.Res = response.ResponseInit()
+			ev.RR.Res.FirstLine = "HTTP/1.1 200 OK"
+			ev.RR.Res.Headers["Content-Length"] = "2"
+			ev.RR.Res.Headers["Connection"] = "keep-alive"
+			ev.RR.Res.Body = []byte("ok")
+			ev.Reuse = true
+			ev.WriteResponse(nil)
+		},
+		nil,
+	)
+	t.Cleanup(func() { core.RegisterHandler(int(kaType), nil, nil, nil) })
+
+	loc := []listener.ListenCfg{{
+		ID:         1,
+		Path:       "^/",
+		PathRe:     regexp.MustCompile("^/"),
+		ServerName: "example.com:80",
+		Type:       kaType,
+	}}
+	lis := &listener.Listener{
+		Port: "80",
+		Cfg:  loc,
+		HostMap: map[string][]listener.ListenCfg{
+			"example.com:80":    loc,
+			config.DEFAULT_PORT: loc,
+		},
+	}
+
+	t.Run("http1 keep-alive second request rejected after ban", func(t *testing.T) {
+		banned.Store(false)
+		client, server := net.Pipe()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go HandleEvent(lis, server, ctx)
+
+		req1 := "GET /1 HTTP/1.1\r\nHost: example.com\r\nConnection: keep-alive\r\n\r\n"
+		if _, err := client.Write([]byte(req1)); err != nil {
+			t.Fatalf("write req1: %v", err)
+		}
+		buf := make([]byte, 512)
+		_ = client.SetReadDeadline(time.Now().Add(2 * time.Second))
+		n, err := client.Read(buf)
+		if err != nil || !strings.Contains(string(buf[:n]), "200 OK") {
+			t.Fatalf("req1 resp = %q err=%v, want 200 OK", string(buf[:n]), err)
+		}
+
+		// 连接存活期间动态拉黑该 IP
+		banned.Store(true)
+		req2 := "GET /2 HTTP/1.1\r\nHost: example.com\r\nConnection: keep-alive\r\n\r\n"
+		if _, err := client.Write([]byte(req2)); err != nil {
+			t.Fatalf("write req2: %v", err)
+		}
+		resp2, err := io.ReadAll(client)
+		_ = client.Close()
+		if err != nil {
+			t.Fatalf("read resp2: %v", err)
+		}
+		if !strings.Contains(string(resp2), "403 Forbidden") {
+			t.Fatalf("req2 resp = %q, want 403 Forbidden", string(resp2))
+		}
+	})
+
+	t.Run("http2 second stream rejected after ban", func(t *testing.T) {
+		banned.Store(false)
+		_, server := net.Pipe()
+		defer server.Close()
+		h := &h2Handler{lis: lis, conn: server, fif: filters.NewFilter()}
+
+		rec1 := httptest.NewRecorder()
+		h.ServeHTTP(rec1, httptest.NewRequest(http.MethodGet, "https://example.com/1", nil))
+		if rec1.Code != http.StatusOK {
+			t.Fatalf("stream 1 status = %d, want 200", rec1.Code)
+		}
+
+		banned.Store(true)
+		rec2 := httptest.NewRecorder()
+		h.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "https://example.com/2", nil))
+		if rec2.Code != http.StatusForbidden {
+			t.Fatalf("stream 2 status = %d, want 403", rec2.Code)
+		}
+	})
 }

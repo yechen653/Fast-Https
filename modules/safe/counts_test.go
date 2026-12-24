@@ -59,12 +59,33 @@ func TestCountLimitInsertSweepsAndCaps(t *testing.T) {
 		}
 	})
 
-	t.Run("num over size always admits", func(t *testing.T) {
-		cl := NewCountLimit(10, 0, 1) // num(10) > size(1)：超额直通
+	t.Run("rate zero disables limiter", func(t *testing.T) {
+		cl := NewCountLimit(10, 0, 1) // rate<=0 不限流
 		for i := 0; i < 5; i++ {
 			if !cl.Insert("same-ip") {
-				t.Fatal("over-capacity limiter must not throttle")
+				t.Fatal("rate=0 limiter must not throttle")
 			}
+		}
+	})
+
+	t.Run("full capacity fails closed for new IPs while existing IPs stay tracked", func(t *testing.T) {
+		cl := NewCountLimit(0, 2, 2)
+		if !cl.Insert("ip1") || !cl.Insert("ip2") {
+			t.Fatal("first two distinct IPs must enter table")
+		}
+		// 表已满（num==size==2）：新 IP 必须被 fail-closed 拒绝并计数（S-12a）
+		if cl.Insert("ip3") {
+			t.Fatal("new IP must be rejected when table is full")
+		}
+		if got := cl.CapacityRejects(); got != 1 {
+			t.Fatalf("CapacityRejects() = %d, want 1", got)
+		}
+		// 已在表里的老 IP 照常按 rate=2 计数（第 2 次放行，第 3 次拒绝）
+		if !cl.Insert("ip1") {
+			t.Fatal("existing IP 2nd request must pass")
+		}
+		if cl.Insert("ip1") {
+			t.Fatal("existing IP 3rd request must be rejected")
 		}
 	})
 
