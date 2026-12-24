@@ -208,11 +208,15 @@ func parseRequest(ev *core.Event, fif *filters.Filter) int {
 	for {
 		parse := rr.Req.ParseHeader(byte_row)
 		if parse == request.RequestOk {
-			// 头部完整也要检查大小：整段头一次到齐时不会走下面的
-			// NeedReadMore 分支，漏掉检查就等于 max_header_size 失效。
+			// 头部完整也要检查大小（包含前导空行在内的真实头字节数）：
+			// 整段头一次到齐时不会走下面的 NeedReadMore 分支，漏掉检查就等于 max_header_size 失效。
 			if headerLen(byte_row) > maxHeaderSize() {
 				rejectHeaderTooLarge(ev)
 				return 0
+			}
+			// 同步剥除前导 CRLF，使后续 ParseBody 与请求行起点严格对齐。
+			for bytes.HasPrefix(byte_row, []byte("\r\n")) {
+				byte_row = byte_row[2:]
 			}
 			break
 		}
@@ -286,13 +290,11 @@ func parseRequest(ev *core.Event, fif *filters.Filter) int {
 	if rr.Req.HeaderFold("Transfer-Encoding") != "" {
 		rr.Req.DelHeader("Transfer-Encoding")
 	}
-	// 无 Content-Length 的 GET/HEAD/OPTIONS/TRACE 请求不应携带请求体，
+	// 按 RFC 9112 §6.3，既无 Transfer-Encoding: chunked 也无 Content-Length 的请求
+	// 无论何种 HTTP 方法（含 POST/PUT/DELETE/PATCH），正文长度均为 0。
 	// 丢弃同一 TCP 包中紧随 "\r\n\r\n" 的多读字节，防止被 ByteRow 拼接转发成走私请求。
 	if rr.Req.GetContentLength() == "" && !strings.Contains(strings.ToLower(rr.Req.GetContentType()), "multipart/form-data") {
-		switch rr.Req.Method {
-		case "GET", "HEAD", "OPTIONS", "TRACE":
-			rr.Req.Body.Reset()
-		}
+		rr.Req.Body.Reset()
 	}
 
 	// 请求体可能随首个数据包完整到达（ParseBody 一次就读完了），此时下面的
@@ -352,11 +354,12 @@ func maxHeaderSize() int {
 
 // headerLen 返回头部段长度（含终止空行）；头还没读完时返回已读字节数。
 func headerLen(b []byte) int {
-	for bytes.HasPrefix(b, []byte("\r\n")) {
-		b = b[2:]
+	leading := 0
+	for bytes.HasPrefix(b[leading:], []byte("\r\n")) {
+		leading += 2
 	}
-	if i := bytes.Index(b, []byte("\r\n\r\n")); i >= 0 {
-		return i + 4
+	if i := bytes.Index(b[leading:], []byte("\r\n\r\n")); i >= 0 {
+		return leading + i + 4
 	}
 	return len(b)
 }

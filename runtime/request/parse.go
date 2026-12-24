@@ -376,6 +376,15 @@ func (r *Request) parseHeaderLine(line []byte) error {
 			return InvalidHeaders
 		}
 	}
+	if strings.EqualFold(ks, "Transfer-Encoding") {
+		val := string(value)
+		if prev, exists := r.Headers["Transfer-Encoding"]; exists && prev != "" {
+			r.Headers["Transfer-Encoding"] = prev + ", " + val
+		} else {
+			r.Headers["Transfer-Encoding"] = val
+		}
+		return nil
+	}
 	r.Headers[ks] = string(value)
 	return nil
 }
@@ -505,7 +514,12 @@ func (r *Request) ParseHeader(request_byte []byte) error {
 		line := rest[pos : pos+nl]
 		pos += nl + 2
 		if len(line) == 0 {
-			// 终止空行：后面是 body
+			// 终止空行：校验合并后的 Transfer-Encoding 是否符合 RFC 9112 §6.3
+			// （存在 Transfer-Encoding 时，最后一个编码必须是 chunked，防止 TE.TE 走私）。
+			if te := r.Headers["Transfer-Encoding"]; te != "" && !validFinalChunkedTE(te) {
+				return InvalidHeaders
+			}
+			// 后面是 body
 			return RequestOk
 		}
 		if err := r.parseHeaderLine(line); err != nil {

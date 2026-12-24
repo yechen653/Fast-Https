@@ -264,7 +264,7 @@ var smugglingCases = []struct {
 		wantTE: "chunked", framing: "chunked",
 	},
 	{
-		// TE-TE #1：重复 TE，后者非 chunked → 折叠为 "x"，框架回落 CL
+		// TE-TE #1：重复 TE，按 RFC 9110 合并为 "chunked, x"，末尾非 chunked → RFC 9112 §6.3 拒绝
 		name: "te_te_duplicate_falls_back_to_cl",
 		raw: "POST / HTTP/1.1\r\n" +
 			"Host: vulnerable-website.com\r\n" +
@@ -273,10 +273,10 @@ var smugglingCases = []struct {
 			"Transfer-Encoding: x\r\n" +
 			"\r\n" +
 			"44\r\nGET /404 HTTP/1.1\r\nX-Test-Header: smuggled\r\n\r\n0\r\n\r\n",
-		wantTE: "x", framing: "cl",
+		rejected: true,
 	},
 	{
-		// TE-TE #16：两个完全相同的 TE → 折叠后仍是 chunked
+		// TE-TE #16：两个完全相同的 TE → 按逗号合并为 "chunked, chunked"，仍走 chunked
 		name: "te_te_identical_duplicates",
 		raw: "POST / HTTP/1.1\r\n" +
 			"Host: vulnerable-website.com\r\n" +
@@ -284,7 +284,7 @@ var smugglingCases = []struct {
 			"Transfer-Encoding: chunked\r\n" +
 			"Transfer-Encoding: chunked\r\n" +
 			"\r\n0\r\n\r\n",
-		wantTE: "chunked", framing: "chunked",
+		wantTE: "chunked, chunked", framing: "chunked",
 	},
 	{
 		// TE-TE 混淆变体：冒号前空格 → RFC 7230 §3.2.4 MUST 拒绝
@@ -321,7 +321,7 @@ var smugglingCases = []struct {
 		rejected: true,
 	},
 	{
-		// TE-TE #9：冒号后紧跟值（无空格）合法
+		// TE-TE #9：冒号后紧跟值（无空格）合法，多行按逗号合并
 		name: "te_no_space_after_colon",
 		raw: "POST / HTTP/1.1\r\n" +
 			"Host: vulnerable-website.com\r\n" +
@@ -329,10 +329,10 @@ var smugglingCases = []struct {
 			"Transfer-Encoding: chunked\r\n" +
 			"Transfer-Encoding:chunked\r\n" +
 			"\r\n0\r\n\r\n",
-		wantTE: "chunked", framing: "chunked",
+		wantTE: "chunked, chunked", framing: "chunked",
 	},
 	{
-		// TE-TE #11：冒号后是 TAB → OWS，合法，值剥空白后仍是 chunked
+		// TE-TE #11：冒号后是 TAB → OWS，合法，值剥空白后按逗号合并
 		name: "te_tab_after_colon",
 		raw: "POST / HTTP/1.1\r\n" +
 			"Host: vulnerable-website.com\r\n" +
@@ -340,10 +340,10 @@ var smugglingCases = []struct {
 			"Transfer-Encoding: chunked\r\n" +
 			"Transfer-Encoding:\tchunked\r\n" +
 			"\r\n0\r\n\r\n",
-		wantTE: "chunked", framing: "chunked",
+		wantTE: "chunked, chunked", framing: "chunked",
 	},
 	{
-		// TE-TE #2：大小写变体 → canonical 折叠到同名头，后值胜
+		// TE-TE #2：大小写变体 → canonical 折叠到同名头并按逗号合并
 		name: "te_case_variant",
 		raw: "POST / HTTP/1.1\r\n" +
 			"Host: vulnerable-website.com\r\n" +
@@ -351,10 +351,10 @@ var smugglingCases = []struct {
 			"Transfer-Encoding: chunked\r\n" +
 			"Transfer-encoding: chunked\r\n" +
 			"\r\n0\r\n\r\n",
-		wantTE: "chunked", framing: "chunked",
+		wantTE: "chunked, chunked", framing: "chunked",
 	},
 	{
-		// TE-TE #33：带引号的 chunked 不是 chunked token → 回落 CL
+		// TE-TE #33：带引号的 chunked 不是 chunked token，合并后末尾非 chunked → 拒绝
 		name: "te_quoted_not_token",
 		raw: "POST / HTTP/1.1\r\n" +
 			"Host: vulnerable-website.com\r\n" +
@@ -362,10 +362,10 @@ var smugglingCases = []struct {
 			"Transfer-Encoding: chunked\r\n" +
 			"Transfer-Encoding: \"chunked\"\r\n" +
 			"\r\n0\r\n\r\n",
-		wantTE: "\"chunked\"", framing: "cl",
+		rejected: true,
 	},
 	{
-		// TE-TE #41：中间空格切开 token → 非 chunked → 回落 CL
+		// TE-TE #41：中间空格切开 token → 合并后末尾非 chunked → 拒绝
 		name: "te_broken_token",
 		raw: "POST / HTTP/1.1\r\n" +
 			"Host: vulnerable-website.com\r\n" +
@@ -373,7 +373,7 @@ var smugglingCases = []struct {
 			"Transfer-Encoding: chunked\r\n" +
 			"Transfer-Encoding: chu nked\r\n" +
 			"\r\n0\r\n\r\n",
-		wantTE: "chu nked", framing: "cl",
+		rejected: true,
 	},
 	{
 		// Detection（HTTP/2 降级文本形态）：HTTP/2 是合法协议串，

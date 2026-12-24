@@ -59,7 +59,7 @@
 
 ### 2.1 请求解析（runtime/request）
 
-- [ ] **RT-001** [P0][安全] chunked 大小判断存在 `uint64→int` 溢出 — `runtime/request/chunked.go:126` — `out.Len()+int(n)` 在 `n` 极大时溢出为负数，`> max` 判断失效（gosec G115 同处）；溢出检查 `n > uint64(^uint(0)>>1)-2` 位于大小判断之后 — 先做溢出检查，再用 `n > uint64(max-out.Len())` 的减法形式比较。
+- [x] **RT-001** [P0][安全] chunked 大小判断存在 `uint64→int` 溢出 — `runtime/request/chunked.go:126` — `out.Len()+int(n)` 在 `n` 极大时溢出为负数，`> max` 判断失效（gosec G115 同处）；溢出检查 `n > uint64(^uint(0)>>1)-2` 位于大小判断之后 — 先做溢出检查，再用 `n > uint64(max-out.Len())` 的减法形式比较。
 - [ ] **RT-002** [P2][规范] chunked trailer 只检查冒号，未校验字段名/值语法 — `runtime/request/chunked.go:149` — 非法 trailer 被静默接受 — 复用头字段校验函数，并拒绝 `Content-Length`/`Transfer-Encoding`/`Host` 等禁止出现在 trailer 的字段。
 - [ ] **RT-003** [P2][可靠性] trailer 超限检查可被单次大读取绕过 — `runtime/request/chunked.go:151` — 仅在未遇 CRLF 时检查 `len(buf)` — 每次追加与每行切分后都检查行长与累计长度。
 - [ ] **RT-004** [P2][性能] chunked 解码复制整份初始正文 — `runtime/request/chunked.go:94` — `append([]byte(nil), initial...)` 额外拷贝 — 直接切片消费或使用池化缓冲。

@@ -82,6 +82,25 @@ func HasTransferEncodingToken(header, token string) bool {
 	return false
 }
 
+// validFinalChunkedTE 按 RFC 9112 §6.3 校验请求中的 Transfer-Encoding 列表：
+// 最后一个非空传输编码必须是 chunked，防止多行 TE（如 "chunked, identity" /
+// "chunked, x" / 引号混淆 / 中间空格）引发前后端分帧不一致（TE.TE 走私）。
+func validFinalChunkedTE(header string) bool {
+	last := ""
+	for _, part := range strings.Split(header, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		name := part
+		if i := strings.IndexByte(part, ';'); i >= 0 {
+			name = strings.TrimSpace(part[:i])
+		}
+		last = name
+	}
+	return strings.EqualFold(last, "chunked")
+}
+
 const (
 	maxChunkHeaderLine  = 4096
 	maxChunkTrailerSize = 8192
@@ -123,11 +142,11 @@ func ReadChunked(initial []byte, readMore func() ([]byte, error), max int) ([]by
 			}
 			return out.Bytes(), nil
 		}
-		if max > 0 && (n > uint64(max) || out.Len()+int(n) > max) {
-			return nil, ErrBodyTooLarge
-		}
 		if n > uint64(^uint(0)>>1)-2 {
 			return nil, ErrChunkedBody
+		}
+		if max > 0 && (out.Len() > max || n > uint64(max-out.Len())) {
+			return nil, ErrBodyTooLarge
 		}
 		need := int(n) + 2
 		for len(buf) < need {
