@@ -105,7 +105,7 @@ func (pc *ProxyCache) Store(ev *core.Event, status int) {
 	if !pc.methodAllowed(ev.RR.Req.Method) || strings.EqualFold(strings.TrimSpace(ev.RR.Req.Method), "HEAD") {
 		return
 	}
-	if pc.clientDisablesCache(ev) || ev.RR.Req.HeaderFold("Authorization") != "" {
+	if pc.clientDisablesStore(ev) || ev.RR.Req.HeaderFold("Authorization") != "" {
 		return
 	}
 	key := pc.CacheKey(ev)
@@ -127,10 +127,17 @@ func (pc *ProxyCache) Store(ev *core.Event, status int) {
 	})
 }
 
-// clientDisablesCache 判断请求是否显式要求不使用缓存。
+// clientDisablesCache 判断请求是否要求本次读取绕过缓存（no-cache 或 no-store）。
 func (pc *ProxyCache) clientDisablesCache(ev *core.Event) bool {
 	directive := strings.ToLower(ev.RR.Req.HeaderFold("Cache-Control"))
 	return strings.Contains(directive, "no-cache") || strings.Contains(directive, "no-store")
+}
+
+// clientDisablesStore 判断请求是否禁止将回源响应存入共享缓存（RFC 9111：
+// 仅 no-store 禁止存储；no-cache 要求回源校验/刷新，拿到新响应后允许更新缓存）。
+func (pc *ProxyCache) clientDisablesStore(ev *core.Event) bool {
+	directive := strings.ToLower(ev.RR.Req.HeaderFold("Cache-Control"))
+	return strings.Contains(directive, "no-store")
 }
 
 // responseDisablesCache 判断上游响应是否声明不可进入共享缓存，

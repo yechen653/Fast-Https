@@ -530,6 +530,15 @@ func windowsPathRejectRule(full string) string {
 // 保留设备名（CON、NUL、COM1…）直接拒绝——它们会把请求重定向到设备，
 // 与站点目录无关。
 func staticPathInRoot(root, rooted string) (string, bool) {
+	// 跨平台统一拒绝请求相对路径里的裸反斜杠（BASE-002）：
+	// Windows 上 Clean 会把 '\' 当路径分隔符，Linux 上虽是合法文件名字符，
+	// 但在静态层统一按路径穿越拒绝可保持双端语义一致，形成纵深防御。
+	if runtime.GOOS != "windows" {
+		rel := strings.TrimPrefix(rooted, root)
+		if strings.ContainsRune(rel, '\\') {
+			return "", false
+		}
+	}
 	rootAbs := filepath.Clean(root)
 	full := filepath.Clean(rooted)
 	if runtime.GOOS == "windows" {
