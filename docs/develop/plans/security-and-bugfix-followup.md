@@ -34,9 +34,9 @@
 - [ ] **S-03a** [Critical] 缓存目录边界校验只确认了 CLI 侧 — `cmd/internal/cachecmd/cache.go:304-319,355-361` 已有受保护目录检查；`desktop/internal/cacheops/editor.go:107-115` 与 `config/internal/validate/validate.go:189-208` 是否共用同一组边界未确认 — 抽成共享校验函数，三处统一调用并补用例。
 - [ ] **S-06a** [High] 非 `/` 开头的请求目标（绝对 URI）未统一规范化 — `runtime/request/normalize.go:35-48` 有限校验后原样返回 — 按原计划 1.2：提取 path+query 后走同一规范化，其余形式 400。
 - [ ] **S-08a** [High] multipart 缺失 `boundary` 时 `RequestBodyValid` 返回 `true` — `runtime/request/parse.go:552-554` — 无 `Content-Length` 且 boundary 为空时返回 400。
-- [ ] **S-09a** [High] `tryToParse` 仍以单个 `int` 同时表示待读字节与状态码 — `modules/proxy/proxy_read.go:47,269` — 拆成 `(need int, state parseState)`。
-- [ ] **S-09b** [High] `Connection: close` 上游的 chunked 响应未解码 — `modules/proxy/event_proxy.go:308-312` 进入 `ReadConnectionClose.proxyReadAll()` — 解码后再写缓存与客户端。
-- [ ] **S-09c** [High] 上游读取的内存上限未覆盖所有分支 — `modules/proxy/proxy_read.go:105,165,218,299,329` 已有部分检查 — 对头部读取与 close 分支补上限并加用例。
+- [x] **S-09a** [High] `tryToParse` 仍以单个 `int` 同时表示待读字节与状态码 — `modules/proxy/proxy_read.go:47,269` — 拆成 `(need int, state parseState)`。
+- [x] **S-09b** [High] `Connection: close` 上游的 chunked 响应未解码 — `modules/proxy/event_proxy.go:308-312` 进入 `ReadConnectionClose.proxyReadAll()` — 解码后再写缓存与客户端。
+- [x] **S-09c** [High] 上游读取的内存上限未覆盖所有分支 — `modules/proxy/proxy_read.go:105,165,218,299,329` 已有部分检查 — 对头部读取与 close 分支补上限并加用例。
 - [ ] **S-11a** [High] ACME 证书路径与自定义 `ssl_certificate` 的对齐未确认 — `modules/certmanager/sync.go:24-56` — 补“自定义证书路径 + 多域名 + ACME”组合用例。
 - [ ] **S-12a** [High] Location 限流超容量时直接放行 — `modules/safe/counts.go:122-124` `if cl.num > cl.size { return true }` — 改为淘汰最旧条目或拒绝（fail-closed），并计数。
 - [ ] **S-12b** [High] keep-alive 与 H2 流上是否按请求复检限流/黑名单未确认 — 调用链 `runtime/filters` → `modules/safe` — 补“同一连接多请求被封禁后仍放行”用例。
