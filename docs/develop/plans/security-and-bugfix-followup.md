@@ -32,8 +32,8 @@
 - [x] **S-01c** [Critical] 无 `Content-Length` 的非安全方法（POST/PUT 等）是否会把同包后续字节当正文转发未证实 — `runtime/events/events.go:282-292` 只对 GET/HEAD/OPTIONS/TRACE 清空 body — 补 pipelining 走私用例并统一处理。
 - [ ] **S-02a** [Critical] 缓存命中仍“读即续期” — `modules/cache/cache_index.go:39-48` — 改为写入时确定的绝对过期（与技术债 CACHE-004 同一项）。
 - [ ] **S-03a** [Critical] 缓存目录边界校验只确认了 CLI 侧 — `cmd/internal/cachecmd/cache.go:304-319,355-361` 已有受保护目录检查；`desktop/internal/cacheops/editor.go:107-115` 与 `config/internal/validate/validate.go:189-208` 是否共用同一组边界未确认 — 抽成共享校验函数，三处统一调用并补用例。
-- [ ] **S-06a** [High] 非 `/` 开头的请求目标（绝对 URI）未统一规范化 — `runtime/request/normalize.go:35-48` 有限校验后原样返回 — 按原计划 1.2：提取 path+query 后走同一规范化，其余形式 400。
-- [ ] **S-08a** [High] multipart 缺失 `boundary` 时 `RequestBodyValid` 返回 `true` — `runtime/request/parse.go:552-554` — 无 `Content-Length` 且 boundary 为空时返回 400。
+- [x] **S-06a** [High] 非 `/` 开头的请求目标（绝对 URI）未统一规范化 — `runtime/request/normalize.go:35-48` 有限校验后原样返回 — 按原计划 1.2：提取 path+query 后走同一规范化，其余形式 400。
+- [x] **S-08a** [High] multipart 缺失 `boundary` 时 `RequestBodyValid` 返回 `true` — `runtime/request/parse.go:552-554` — 无 `Content-Length` 且 boundary 为空时返回 400。
 - [x] **S-09a** [High] `tryToParse` 仍以单个 `int` 同时表示待读字节与状态码 — `modules/proxy/proxy_read.go:47,269` — 拆成 `(need int, state parseState)`。
 - [x] **S-09b** [High] `Connection: close` 上游的 chunked 响应未解码 — `modules/proxy/event_proxy.go:308-312` 进入 `ReadConnectionClose.proxyReadAll()` — 解码后再写缓存与客户端。
 - [x] **S-09c** [High] 上游读取的内存上限未覆盖所有分支 — `modules/proxy/proxy_read.go:105,165,218,299,329` 已有部分检查 — 对头部读取与 close 分支补上限并加用例。
@@ -45,7 +45,7 @@
 - [ ] **S-14a** [High] `ImportLocalCA` 未做 PEM/X.509 校验，也未用绝对路径定位 `powershell`/`certutil` — `desktop/internal/view/cert_trust.go:88-107` — 导入前解析证书并确认是 CA；用 `%SystemRoot%` 下绝对路径（与 DSK-001 合并处理）。
 - [ ] **S-15a** [High] 配置事务写回仍为 `0o644` — `management/txn/files.go:97` — 继承源文件权限，新建默认 `0o640`（与 MGT-011 同一项）。
 - [ ] **S-15b** [Medium] 日志文件由 `0o666` 收紧到 `0o644`，未达原计划的 `0o640` — `infra/logging/logger.go:205`（与 INF-023 同一项）。
-- [ ] **S-22a** [Medium] H2 空正文跳过读取的方法列表不含 `DELETE` — `runtime/events/events_h2.go:242-250` — 按原计划补齐，或以 `ContentLength == 0 && Body == http.NoBody` 判断。
+- [x] **S-22a** [Medium] H2 空正文跳过读取的方法列表不含 `DELETE` — `runtime/events/events_h2.go:242-250` — 按原计划补齐，或以 `ContentLength == 0 && Body == http.NoBody` 判断。
 - [ ] **S-25a** [Medium] 符号链接扫描遇错仍被当作“无链接”放行 — `config/internal/paths/symlink.go:20-31`、`config/internal/validate/symlink.go:31-33`、`config/internal/loader/convert.go:70-72` — 扫描失败按 `check-at-load` 策略报错（与 CFG-010 同一项）。
 - [ ] **S-28a** [Medium] 托盘“退出”只调用 `app.Quit()`，不停止服务与 Monitor — `desktop/tray.go:66-70` — 与 `QuitApp`（`desktop/service.go:68-79`）走同一条停止路径。
 - [ ] **S-30a** [Low-Medium] PID 文件只存整数 PID，无 `StartKey` 校验 — `cmd/internal/procctl/pid.go:46-47,75-86` — 写入并校验进程启动标识（与 CLI-014 同一项）。

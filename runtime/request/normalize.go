@@ -7,18 +7,78 @@ import "strings"
 // 既没有业务意义，也会放大回溯开销。
 const MaxPathLength = 8192
 
+// ValidConnectAuthority 校验 CONNECT 请求的 authority-form（RFC 9112 §3.2.3）：
+// 仅接受 "host:port"（无路径分隔符、空白与控制字符，端口为 1..65535）。
+func ValidConnectAuthority(target string) bool {
+	if target == "" || len(target) > MaxPathLength {
+		return false
+	}
+	for i := 0; i < len(target); i++ {
+		c := target[i]
+		if c <= 0x20 || c == 0x7f || c == '/' || c == '\\' || c == '?' || c == '@' {
+			return false
+		}
+	}
+	colon := strings.LastIndexByte(target, ':')
+	if colon <= 0 || colon == len(target)-1 {
+		return false
+	}
+	portStr := target[colon+1:]
+	port := 0
+	for i := 0; i < len(portStr); i++ {
+		if portStr[i] < '0' || portStr[i] > '9' {
+			return false
+		}
+		port = port*10 + int(portStr[i]-'0')
+		if port > 65535 {
+			return false
+		}
+	}
+	return port > 0
+}
+
+// extractAbsoluteURIPath 从 http:// 或 https:// 绝对 URI 中提取 path 部分。
+// host 不能为空、不得含空白或控制字符；无 path 时补 "/"。其余 scheme 或非法形式返回 false。
+func extractAbsoluteURIPath(raw string) (string, bool) {
+	lower := strings.ToLower(raw)
+	var rest string
+	switch {
+	case strings.HasPrefix(lower, "http://"):
+		rest = raw[len("http://"):]
+	case strings.HasPrefix(lower, "https://"):
+		rest = raw[len("https://"):]
+	default:
+		return "", false
+	}
+	host := rest
+	path := "/"
+	if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+		host = rest[:slash]
+		path = rest[slash:]
+	}
+	if host == "" {
+		return "", false
+	}
+	for i := 0; i < len(host); i++ {
+		c := host[i]
+		if c <= 0x20 || c == 0x7f || c == '\\' || c == '@' {
+			return "", false
+		}
+	}
+	return path, true
+}
+
 // NormalizePath 规范化请求目标，返回规范化后的路径与查询串。
 // ok=false 表示应当以 400 拒绝该请求。
 //
 // 规则（与 nginx 的 merge_slashes + 严格校验对齐）：
 //   - 长度不超过 MaxPathLength
+//   - 除 "*" 外，仅接受 "/" 开头的 origin-form 与 http(s):// 绝对 URI（提取其 path+query 后统一规范化）
 //   - 只解码一层 %xx；非法的百分号转义直接拒绝
 //   - 解码后仍含 %xx（即二次编码，如 %252f）拒绝
 //   - 解码后含反斜杠或控制字符拒绝
-//   - 合并连续的 /
+//   - 合并连续的 / 并折叠内部点段（. / ..）
 //   - 查询串原样保留，不参与规范化
-//
-// 不以 / 开头的请求目标（绝对形式、*）保持原样，交给调用方按既有逻辑处理。
 func NormalizePath(target string) (string, bool) {
 	if len(target) > MaxPathLength {
 		return "", false
@@ -36,16 +96,11 @@ func NormalizePath(target string) (string, bool) {
 		if path == "*" && query == "" {
 			return target, true
 		}
-		decoded, ok := decodePercentOnce(path)
-		if !ok || hasPercentEscape(decoded) || strings.ContainsRune(decoded, '\\') {
+		extracted, ok := extractAbsoluteURIPath(path)
+		if !ok {
 			return "", false
 		}
-		for i := 0; i < len(decoded); i++ {
-			if decoded[i] < 0x20 || decoded[i] == 0x7f {
-				return "", false
-			}
-		}
-		return target, true
+		path = extracted
 	}
 
 	decoded, ok := decodePercentOnce(path)

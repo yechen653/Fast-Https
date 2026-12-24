@@ -479,11 +479,19 @@ func (r *Request) ParseHeader(request_byte []byte) error {
 	}
 	// 规范化（解一层 %xx、合并 //、拒绝二次编码与控制字符）后再进入管线：
 	// location 匹配、静态文件解析与日志统一使用规范化后的路径。
-	normalized, ok := NormalizePath(string(path))
-	if !ok {
-		return PathInvalid
+	// CONNECT 请求按 RFC 9112 §3.2.3 使用 authority-form（host:port）。
+	if r.Method == "CONNECT" {
+		if !ValidConnectAuthority(string(path)) {
+			return PathInvalid
+		}
+		r.Path = string(path)
+	} else {
+		normalized, ok := NormalizePath(string(path))
+		if !ok {
+			return PathInvalid
+		}
+		r.Path = normalized
 	}
-	r.Path = normalized
 
 	if p, ok := protocolSet[string(protocol)]; ok {
 		r.Protocol = p
@@ -516,8 +524,17 @@ func (r *Request) ParseHeader(request_byte []byte) error {
 		if len(line) == 0 {
 			// 终止空行：校验合并后的 Transfer-Encoding 是否符合 RFC 9112 §6.3
 			// （存在 Transfer-Encoding 时，最后一个编码必须是 chunked，防止 TE.TE 走私）。
-			if te := r.Headers["Transfer-Encoding"]; te != "" && !validFinalChunkedTE(te) {
+			te := r.Headers["Transfer-Encoding"]
+			if te != "" && !validFinalChunkedTE(te) {
 				return InvalidHeaders
+			}
+			// 无 Content-Length 且非 chunked 的 multipart/form-data 必须有合法 boundary，
+			// 否则无法界定请求体边界，直接按 400 拒绝（S-08a）。
+			if te == "" && r.GetContentLength() == "" {
+				ct := r.GetContentType()
+				if strings.Contains(strings.ToLower(ct), "multipart/form-data") && extractMultipartBoundary(ct) == "" {
+					return InvalidHeaders
+				}
 			}
 			// 后面是 body
 			return RequestOk

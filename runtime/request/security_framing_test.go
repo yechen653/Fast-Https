@@ -79,3 +79,31 @@ func TestParseHeaderMultipleTransferEncoding(t *testing.T) {
 		})
 	}
 }
+
+// TestParseHeaderMultipartMissingBoundaryRejected 回归 S-08a：无 Content-Length
+// 且缺少 boundary 的 multipart/form-data 请求必须返回 400（InvalidHeaders）。
+func TestParseHeaderMultipartMissingBoundaryRejected(t *testing.T) {
+	t.Run("missing boundary without CL rejected", func(t *testing.T) {
+		raw := "POST /upload HTTP/1.1\r\nHost: example.com\r\nContent-Type: multipart/form-data\r\n\r\n"
+		req := RequestInit(false)
+		if err := req.ParseHeader([]byte(raw)); err != InvalidHeaders {
+			t.Fatalf("ParseHeader() = %v, want InvalidHeaders", err)
+		}
+	})
+
+	t.Run("empty boundary without CL rejected", func(t *testing.T) {
+		raw := "POST /upload HTTP/1.1\r\nHost: example.com\r\nContent-Type: multipart/form-data; boundary=\r\n\r\n"
+		req := RequestInit(false)
+		if err := req.ParseHeader([]byte(raw)); err != InvalidHeaders {
+			t.Fatalf("ParseHeader() = %v, want InvalidHeaders", err)
+		}
+	})
+
+	t.Run("missing boundary with explicit CL allowed", func(t *testing.T) {
+		raw := "POST /upload HTTP/1.1\r\nHost: example.com\r\nContent-Type: multipart/form-data\r\nContent-Length: 4\r\n\r\ndata"
+		req := RequestInit(false)
+		if err := req.ParseHeader([]byte(raw)); err != RequestOk {
+			t.Fatalf("ParseHeader() = %v, want RequestOk", err)
+		}
+	})
+}

@@ -244,7 +244,7 @@ func fillRequest(req *request.Request, r *http.Request) int {
 	}
 	if r.ContentLength == 0 && len(r.TransferEncoding) == 0 {
 		switch r.Method {
-		case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
+		case http.MethodGet, http.MethodHead, http.MethodDelete, http.MethodOptions, http.MethodTrace:
 			_ = r.Body.Close()
 			return 0
 		}

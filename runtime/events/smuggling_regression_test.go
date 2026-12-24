@@ -2,12 +2,16 @@ package events
 
 import (
 	"context"
+	"errors"
 	"fast-https/config"
 	"fast-https/core"
 	"fast-https/runtime/listener"
+	"fast-https/runtime/request"
 	"fast-https/runtime/response"
 	"io"
 	"net"
+	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"testing"
@@ -156,5 +160,37 @@ func TestNoContentLengthUnsafeMethodDropsTrailingBytes(t *testing.T) {
 				t.Fatal("handler did not receive request")
 			}
 		})
+	}
+}
+
+type panicOnReadBody struct{ closed bool }
+
+func (p *panicOnReadBody) Read([]byte) (int, error) {
+	return 0, errors.New("body should not be read for empty DELETE")
+}
+
+func (p *panicOnReadBody) Close() error {
+	p.closed = true
+	return nil
+}
+
+// TestH2FillRequestSkipsEmptyDeleteBody 回归 S-22a：HTTP/2 空正文的 DELETE
+// 请求应直接跳过 readH2Body，避免多余协程与缓冲分配。
+func TestH2FillRequestSkipsEmptyDeleteBody(t *testing.T) {
+	body := &panicOnReadBody{}
+	r := &http.Request{
+		Method:        http.MethodDelete,
+		URL:           &url.URL{Path: "/items/42"},
+		Host:          "example.com",
+		Header:        http.Header{},
+		Body:          body,
+		ContentLength: 0,
+	}
+	req := request.RequestInit(true)
+	if code := fillRequest(req, r); code != 0 {
+		t.Fatalf("fillRequest(DELETE) = %d, want 0", code)
+	}
+	if !body.closed {
+		t.Fatal("expected empty DELETE body to be closed without reading")
 	}
 }
