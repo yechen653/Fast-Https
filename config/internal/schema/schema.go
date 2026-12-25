@@ -114,9 +114,10 @@ type Path struct {
 	SymlinkPolicy  string          `json:"symlink_policy,omitempty"`
 	Index          []string        `json:"index"`
 	Rewrite        string          `json:"rewrite"`
-	ProxyPass      string          `json:"proxy_pass"`
-	ProxySetHeader []model.Header  `json:"proxy_set_header"`
-	ProxySSL       model.ProxySSL  `json:"proxy_ssl"`
+	ProxyPass      FlexList                  `json:"proxy_pass"`
+	ProxyUpstream  model.ProxyUpstreamConfig `json:"proxy_upstream"`
+	ProxySetHeader []model.Header            `json:"proxy_set_header"`
+	ProxySSL       model.ProxySSL            `json:"proxy_ssl"`
 	AppFireWall    []string        `json:"appfirewall"`
 	ProxyCache     CacheRef        `json:"proxy_cache"`
 	Limit          model.PathLimit `json:"limit"`

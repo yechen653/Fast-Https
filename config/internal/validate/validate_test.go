@@ -377,7 +377,7 @@ func TestValidateZipOptions(t *testing.T) {
 func TestValidateLocationPattern(t *testing.T) {
 	server := schema.Server{
 		Listen: schema.FlexList{"80"}, ServerName: "a.example",
-		Locations: []schema.Path{{URL: "/api(", Type: "proxy", ProxyPass: "http://127.0.0.1:9000"}},
+		Locations: []schema.Path{{URL: "/api(", Type: "proxy", ProxyPass: schema.FlexList{"http://127.0.0.1:9000"}}},
 	}
 	err := validateServer(&server, ".", ".", "site", false)
 	if err == nil || !strings.Contains(err.Error(), "not a valid pattern") {

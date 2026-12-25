@@ -1,18 +1,17 @@
 # 代理上游故障转移计划
 
-修订日期：2026-11-02。状态：**仅规划，未实施**，尚未排期（迭代计划 R8）。
+修订日期：2026-12-25。状态：**主体已实施**（多上游、4 种负载均衡策略、被动 CAS 半开熔断、主动健康检查与生命周期对齐、建连/幂等故障转移重试已落地）。
 
 ## 功能（目标）
 
 `proxy_pass` 支持多个上游地址：健康检查 + 负载均衡 + 故障转移。上游不可达时自动摘除并切到备节点，恢复后自动加回。
 
-## 需求要点（拟定，待评审）
+## 已实现要点
 
-- 配置：`proxy_pass` 接受地址列表（空格/数组），可选权重。
-- 健康检查：被动为主（连接失败/超时计数熔断，半开探测恢复），主动探测为可选。
-- 负载策略：首版轮询或最少连接；连接池（已实现）按"上游地址组"扩展键。
-- 失败语义：转发失败在幂等方法上重试下一节点；`proxy_next_upstream` 式开关。
-- 与现有组件的关系：`upstreamPool` 的键从单地址变为地址组；`DialFailureResponse` 保留为全部节点失败时的兜底错误页。
+- [x] 配置：`proxy_pass` 支持单字符串或字符串数组（兼容既有配置），新增 `proxy_upstream`（`policy`、`weights`、`max_fails`、`fail_timeout`、`retry`、`health_check`）并接入 `config/internal/validate` 校验。
+- [x] 健康检查：被动检查支持 `max_fails`/`fail_timeout` 与 `atomic.Bool` CAS 单票半开探活防惊群；主动探测支持 `health_check` 并在 `AfterListen`/`AfterStop` 中按 `context.WithCancel` 启停防 reload 协程泄漏。
+- [x] 负载策略：抽象 `Selector` 接口，内置 `round_robin`、`weighted_rr`（平滑加权轮询）、`least_conn`、`ip_hash`，含全挂兜底防雪崩；底层空闲连接池继续按单节点地址 + TLS 策略分桶复用。
+- [x] 失败语义：建连/TLS 握手失败所有方法（含 `POST`）均可安全切换节点重试；已发送请求后读失败仅幂等方法（`GET`/`HEAD`/`OPTIONS`/`PUT`/`DELETE`/`TRACE`）重试；全部失败走 `DialFailureResponse` 兜底错误页。
 
 ## 前置依赖
 

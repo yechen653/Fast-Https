@@ -74,13 +74,14 @@ func afterListen() {
 		// 构建失败已保留旧引擎（或空引擎），不阻断 reload
 		logging.ConsoleLog.Error().Msg("waf init kept previous engine")
 	}
-	// 监听已就绪，自签证书也已在位：此时对齐后台申请任务。
-	// 启动与 reload 走同一条路径——reload 只重建运行期有差异的部分，
-	// 配置没变时不打断 certmagic 的续期调度。
+	// 监听已就绪，自签证书也已在位：此时对齐后台申请任务与代理上游健康检查。
+	// 启动与 reload 走同一条路径——reload 先停掉上一轮探测协程再按新配置重建。
+	proxy.ReconcileUpstreams()
 	certmanager.Reconcile()
 }
 
 func afterStop() {
+	proxy.StopHealthChecks()
 	certmanager.Stop()
 	appfirewall.ShutdownWAF()
 	logging.CloseLogFiles()

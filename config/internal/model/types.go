@@ -130,6 +130,33 @@ func (p ProxySSL) IsEmpty() bool {
 		!p.InsecureSkipVerify
 }
 
+// UpstreamTarget 表示反向代理单个上游目标（由 proxy_pass 项解析而来）。
+type UpstreamTarget struct {
+	Addr      string
+	ProxyType uint16
+	PassPath  string
+	Weight    int
+}
+
+// HealthCheckConfig 配置反向代理上游的主动健康检查。
+type HealthCheckConfig struct {
+	Path               string `json:"path,omitempty"`
+	Interval           string `json:"interval,omitempty"`
+	Timeout            string `json:"timeout,omitempty"`
+	UnhealthyThreshold int    `json:"unhealthy_threshold,omitempty"`
+	HealthyThreshold   int    `json:"healthy_threshold,omitempty"`
+}
+
+// ProxyUpstreamConfig 配置多上游负载均衡、主被动健康检查与故障转移重试。
+type ProxyUpstreamConfig struct {
+	Policy      string             `json:"policy,omitempty"`
+	Weights     []int              `json:"weights,omitempty"`
+	MaxFails    int                `json:"max_fails,omitempty"`
+	FailTimeout string             `json:"fail_timeout,omitempty"`
+	Retry       int                `json:"retry,omitempty"`
+	HealthCheck *HealthCheckConfig `json:"health_check,omitempty"`
+}
+
 type Path struct {
 	PathName string
 	PathType uint16
@@ -148,6 +175,8 @@ type Path struct {
 	// ProxyPassPath 是 proxy_pass 里的 URI 部分（如 http://x/v1/ 的 /v1/）。
 	// 非空时按 nginx 语义用它替换命中的 location 前缀；为空则原样转发请求路径。
 	ProxyPassPath  string
+	ProxyUpstreams []UpstreamTarget
+	ProxyUpstream  ProxyUpstreamConfig
 	ProxySetHeader []Header
 	ProxySSL       ProxySSL
 	AppFireWall    []string

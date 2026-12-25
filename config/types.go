@@ -28,9 +28,12 @@ type (
 	SecurityHeaders = model.SecurityHeaders
 	TLSConfig       = model.TLSConfig
 	Certificate     = model.Certificate
-	ProxyConfig     = model.ProxyConfig
-	ProxySSL        = model.ProxySSL
-	ForwardedFor    = model.ForwardedForConfig
+	ProxyConfig         = model.ProxyConfig
+	ProxySSL            = model.ProxySSL
+	UpstreamTarget      = model.UpstreamTarget
+	HealthCheckConfig   = model.HealthCheckConfig
+	ProxyUpstreamConfig = model.ProxyUpstreamConfig
+	ForwardedFor        = model.ForwardedForConfig
 
 	SiteLocation = sitefile.SiteLocation
 	SiteInput    = sitefile.SiteInput

@@ -259,10 +259,31 @@ func convertServers(js schema.Server) []model.Server {
 }
 
 func convertPath(jl schema.Path) model.Path {
-	proxyAddr, proxyPath := splitProxyPass(jl.ProxyPass)
+	firstPass := ""
+	if len(jl.ProxyPass) > 0 {
+		firstPass = jl.ProxyPass[0]
+	}
+	proxyAddr, proxyPath := splitProxyPass(firstPass)
+	var upstreams []model.UpstreamTarget
+	if jl.Type == "proxy" && len(jl.ProxyPass) > 0 {
+		upstreams = make([]model.UpstreamTarget, 0, len(jl.ProxyPass))
+		for idx, raw := range jl.ProxyPass {
+			addr, p := splitProxyPass(raw)
+			w := 1
+			if idx < len(jl.ProxyUpstream.Weights) && jl.ProxyUpstream.Weights[idx] > 0 {
+				w = jl.ProxyUpstream.Weights[idx]
+			}
+			upstreams = append(upstreams, model.UpstreamTarget{
+				Addr:      addr,
+				ProxyType: parsePathType("proxy", raw),
+				PassPath:  p,
+				Weight:    w,
+			})
+		}
+	}
 	return model.Path{
 		PathName:       jl.URL,
-		PathType:       parsePathType(jl.Type, jl.ProxyPass),
+		PathType:       parsePathType(jl.Type, firstPass),
 		Root:           jl.Root,
 		SymlinkPolicy:  model.NormalizeSymlinkPolicy(jl.SymlinkPolicy),
 		Index:          jl.Index,
@@ -270,6 +291,8 @@ func convertPath(jl schema.Path) model.Path {
 		Trys:           jl.Try,
 		ProxyData:      proxyAddr,
 		ProxyPassPath:  proxyPath,
+		ProxyUpstreams: upstreams,
+		ProxyUpstream:  jl.ProxyUpstream,
 		ProxySetHeader: jl.ProxySetHeader,
 		ProxySSL: model.ProxySSL{
 			CA:                 strings.TrimSpace(jl.ProxySSL.CA),

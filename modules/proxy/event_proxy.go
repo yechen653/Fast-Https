@@ -517,18 +517,17 @@ func (p *Proxy) proxyNoCache(cfg *listener.ListenCfg, req_data []byte, ev *core.
  *************************************
  */
 func ProxyEvent(cfg *listener.ListenCfg, ev *core.Event) {
+	if cfg != nil && len(cfg.ProxyUpstreams) > 1 && ev.Upgrade != "websocket" {
+		proxyMultiUpstream(cfg, ev)
+		return
+	}
+
 	req_data := ev.RR.Req.ByteRow()
 	// proxy_pass 带 URI 时按 nginx 语义替换 location 前缀；日志与缓存键仍用原始路径。
 	if cfg != nil && cfg.ProxyPassPath != "" {
 		req_data = ev.RR.Req.ByteRowTo(upstreamTarget(ev.RR.Req.Path, ev.RR.PathLocation, cfg.ProxyPassPath))
 	}
 
-	// if len(req_data) > 8192 {
-	// 	fmt.Println(string(req_data[:8192]))
-
-	// } else {
-	// 	fmt.Println(string(req_data[:]))
-	// }
 	proxy, err := getProxy(ev, &ev.RR, cfg)
 	if err != nil { // one type error `ProxyErrorDialUpstream`
 		// 这条 500 之前完全静默：上游没起来、DNS 不通、连接池耗尽时只能靠猜。
@@ -555,6 +554,103 @@ func ProxyEvent(cfg *listener.ListenCfg, ev *core.Event) {
 	} else {
 		proxy.proxyNoCache(cfg, req_data, ev)
 	}
+}
+
+// proxyMultiUpstream 执行多上游负载均衡、主被动健康检查感知与故障转移重试：
+//   - 建连/TLS 握手失败：请求字节未发出，所有方法（含 POST）均可安全切换节点重试；
+//   - 已发送请求后读/发失败：仅幂等方法允许重试下一节点，非幂等方法立即报错返回。
+func proxyMultiUpstream(cfg *listener.ListenCfg, ev *core.Event) {
+	var proxyCache *ProxyCache
+	if cfg.ProxyCache != "" {
+		zone, _ := config.Current().CacheZoneByName(cfg.ProxyCache)
+		proxyCache = NewProxyCache(zone)
+		if status, ok := proxyCache.Serve(ev); ok {
+			compressResponse(cfg, ev)
+			logProxyAccess(ev, status, len(ev.RR.Res.Body))
+			writeProxyResponse(ev)
+			return
+		}
+	}
+
+	group := getUpstreamGroup(cfg)
+	maxAttempts := 1 + group.Retry
+	if maxAttempts > len(group.Nodes) {
+		maxAttempts = len(group.Nodes)
+	}
+	clientIP := clientIPOf(ev)
+	excluded := make(map[int]bool, maxAttempts)
+	var lastErr error
+	var lastAddr string
+
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		idx, node, probing := group.Select(clientIP, excluded)
+		if node == nil {
+			break
+		}
+		excluded[idx] = true
+		lastAddr = node.Addr
+
+		reqData := ev.RR.Req.ByteRow()
+		if node.PassPath != "" {
+			reqData = ev.RR.Req.ByteRowTo(upstreamTarget(ev.RR.Req.Path, ev.RR.PathLocation, node.PassPath))
+		}
+
+		nodeCfg := *cfg
+		nodeCfg.ProxyAddr = node.Addr
+		nodeCfg.Type = uint16(node.ProxyType)
+		nodeCfg.ProxyPassPath = node.PassPath
+
+		node.activeConns.Add(1)
+		p, err := getProxy(ev, &ev.RR, &nodeCfg)
+		if err != nil {
+			node.activeConns.Add(-1)
+			node.MarkFail(group.MaxFails, group.FailTimeout, probing, timeNow())
+			lastErr = err
+			continue // 建连/握手阶段失败，未发送请求字节，所有方法均可安全重试下一节点
+		}
+
+		status, err := p.getDataFromServer(ev, reqData)
+		node.activeConns.Add(-1)
+		if err != nil {
+			p.Close()
+			node.MarkFail(group.MaxFails, group.FailTimeout, probing, timeNow())
+			lastErr = err
+			if !isIdempotentMethod(ev.RR.Req.Method) {
+				break // 非幂等方法（如 POST）已发给上游，绝不重复提交到其他节点
+			}
+			continue
+		}
+
+		node.MarkSuccess(probing)
+		releaseProxy(p)
+		if proxyCache != nil {
+			proxyCache.Store(ev, status)
+		}
+		compressResponse(cfg, ev)
+		logProxyAccess(ev, status, len(ev.RR.Res.Body))
+		writeProxyResponse(ev)
+		return
+	}
+
+	path := ""
+	if ev.RR.Req != nil {
+		path = ev.RR.Req.Path
+	}
+	logging.ConsoleLog.Error().Msgf("proxy: all upstream attempts failed (last=%q path=%s): %v",
+		lastAddr, path, lastErr)
+	ev.RR.Res = DialFailureResponse(cfg)
+	ev.WriteResponseClose(nil)
+}
+
+func clientIPOf(ev *core.Event) string {
+	if ev == nil || ev.Conn == nil || ev.Conn.RemoteAddr() == nil {
+		return ""
+	}
+	raw := ev.Conn.RemoteAddr().String()
+	if host, _, err := net.SplitHostPort(raw); err == nil {
+		return host
+	}
+	return raw
 }
 
 func DialFailureResponse(cfg *listener.ListenCfg) *response.Response {

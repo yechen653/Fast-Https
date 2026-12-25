@@ -486,12 +486,20 @@ func validateServerWith(s *schema.Server, certBaseDir, rootBaseDir, where string
 			if strings.TrimSpace(loc.SymlinkPolicy) != "" {
 				return fmt.Errorf("%s: location[%d].symlink_policy only applies to local type", where, i)
 			}
-			pass := strings.TrimSpace(loc.ProxyPass)
-			if pass == "" {
+			if len(loc.ProxyPass) == 0 {
 				return fmt.Errorf("%s: location[%d].proxy_pass is required for proxy type", where, i)
 			}
-			if !strings.HasPrefix(pass, "http://") && !strings.HasPrefix(pass, "https://") {
-				return fmt.Errorf("%s: location[%d].proxy_pass must start with http:// or https://", where, i)
+			for j, raw := range loc.ProxyPass {
+				pass := strings.TrimSpace(raw)
+				if pass == "" {
+					return fmt.Errorf("%s: location[%d].proxy_pass[%d] is required for proxy type", where, i, j)
+				}
+				if !strings.HasPrefix(pass, "http://") && !strings.HasPrefix(pass, "https://") {
+					return fmt.Errorf("%s: location[%d].proxy_pass must start with http:// or https://", where, i)
+				}
+			}
+			if err := validateLocationProxyUpstream(&loc.ProxyUpstream, len(loc.ProxyPass), where, i); err != nil {
+				return err
 			}
 		case "rewrite", "devmod":
 			// valid and no extra required fields for minimal validator
@@ -520,14 +528,65 @@ func validateServerWith(s *schema.Server, certBaseDir, rootBaseDir, where string
 	return nil
 }
 
+// validateLocationProxyUpstream 校验多上游负载均衡与健康检查配置。
+func validateLocationProxyUpstream(up *model.ProxyUpstreamConfig, targetCount int, where string, index int) error {
+	if up == nil {
+		return nil
+	}
+	switch strings.ToLower(strings.TrimSpace(up.Policy)) {
+	case "", "round_robin", "weighted_rr", "least_conn", "ip_hash":
+	default:
+		return fmt.Errorf("%s: location[%d].proxy_upstream.policy is invalid: %q", where, index, up.Policy)
+	}
+	if len(up.Weights) > 0 {
+		if len(up.Weights) != targetCount {
+			return fmt.Errorf("%s: location[%d].proxy_upstream.weights length (%d) must match proxy_pass count (%d)",
+				where, index, len(up.Weights), targetCount)
+		}
+		for k, w := range up.Weights {
+			if w <= 0 {
+				return fmt.Errorf("%s: location[%d].proxy_upstream.weights[%d] must be > 0: %d", where, index, k, w)
+			}
+		}
+	}
+	if up.Retry < 0 {
+		return fmt.Errorf("%s: location[%d].proxy_upstream.retry must be >= 0: %d", where, index, up.Retry)
+	}
+	if s := strings.TrimSpace(up.FailTimeout); s != "" && timeutil.ParseTime(s) <= 0 {
+		return fmt.Errorf("%s: location[%d].proxy_upstream.fail_timeout is invalid: %q", where, index, up.FailTimeout)
+	}
+	if hc := up.HealthCheck; hc != nil {
+		if strings.TrimSpace(hc.Path) != "" && !strings.HasPrefix(strings.TrimSpace(hc.Path), "/") {
+			return fmt.Errorf("%s: location[%d].proxy_upstream.health_check.path must start with '/': %q", where, index, hc.Path)
+		}
+		if s := strings.TrimSpace(hc.Interval); s != "" && timeutil.ParseTime(s) <= 0 {
+			return fmt.Errorf("%s: location[%d].proxy_upstream.health_check.interval is invalid: %q", where, index, hc.Interval)
+		}
+		if s := strings.TrimSpace(hc.Timeout); s != "" && timeutil.ParseTime(s) <= 0 {
+			return fmt.Errorf("%s: location[%d].proxy_upstream.health_check.timeout is invalid: %q", where, index, hc.Timeout)
+		}
+		if hc.UnhealthyThreshold < 0 || hc.HealthyThreshold < 0 {
+			return fmt.Errorf("%s: location[%d].proxy_upstream.health_check thresholds must be >= 0", where, index)
+		}
+	}
+	return nil
+}
+
 // validateLocationProxySSL 校验反向代理上游 TLS 配置：
 // 非 HTTPS 上游配置 proxy_ssl 直接报错，避免误把明文当加密校验；
 // 指定自定义 CA 时在配置校验阶段即读取并解析 PEM，坏配置不进入运行期。
-func validateLocationProxySSL(typeStr, proxyPass string, pssl *model.ProxySSL, baseDir, rootBaseDir string, opts validateOpts, where string, index int) error {
+func validateLocationProxySSL(typeStr string, proxyPasses schema.FlexList, pssl *model.ProxySSL, baseDir, rootBaseDir string, opts validateOpts, where string, index int) error {
 	if pssl == nil || pssl.IsEmpty() {
 		return nil
 	}
-	if typeStr != "proxy" || !strings.HasPrefix(strings.TrimSpace(proxyPass), "https://") {
+	hasHTTPS := false
+	for _, raw := range proxyPasses {
+		if strings.HasPrefix(strings.TrimSpace(raw), "https://") {
+			hasHTTPS = true
+			break
+		}
+	}
+	if typeStr != "proxy" || !hasHTTPS {
 		return fmt.Errorf("%s: location[%d].proxy_ssl is only valid for https:// proxy_pass", where, index)
 	}
 	ca := strings.TrimSpace(pssl.CA)

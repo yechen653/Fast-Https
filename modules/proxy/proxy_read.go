@@ -377,6 +377,9 @@ func (rcc *ReadConnectionClose) proxyReadAll() ([]byte, error) {
 		}
 	}
 
+	if len(resData) == 0 {
+		return nil, io.ErrUnexpectedEOF
+	}
 	return decodeCloseResponse(resData, bodyLimit)
 }
 
