@@ -30,7 +30,7 @@
 - [x] **S-01a** [Critical] 多行 `Transfer-Encoding` 未按逗号合并 — `runtime/request/parse.go:380-389` 只处理重复 `Content-Length`（且相同值仍接受）— 按原计划 1.1 第 1 条合并或拒绝。
 - [x] **S-01b** [Critical] 前导 CRLF 剥除只作用于 `ParseHeader` 的局部切片 — `runtime/request/parse.go:415-420`；`runtime/events/events.go` 未见同步推进 `byte_row` — 确认 `headerLen`/`ParseBody` 的边界计算，并补“前导空行 + 超长头”用例。
 - [x] **S-01c** [Critical] 无 `Content-Length` 的非安全方法（POST/PUT 等）是否会把同包后续字节当正文转发未证实 — `runtime/events/events.go:282-292` 只对 GET/HEAD/OPTIONS/TRACE 清空 body — 补 pipelining 走私用例并统一处理。
-- [ ] **S-02a** [Critical] 缓存命中仍“读即续期” — `modules/cache/cache_index.go:39-48` — 改为写入时确定的绝对过期（与技术债 CACHE-004 同一项）。
+- [x] **S-02a** [Critical] 缓存命中仍“读即续期” — `modules/cache/cache_index.go:39-48` — 改为写入时确定的绝对过期（与技术债 CACHE-004 同一项）。
 - [ ] **S-03a** [Critical] 缓存目录边界校验只确认了 CLI 侧 — `cmd/internal/cachecmd/cache.go:304-319,355-361` 已有受保护目录检查；`desktop/internal/cacheops/editor.go:107-115` 与 `config/internal/validate/validate.go:189-208` 是否共用同一组边界未确认 — 抽成共享校验函数，三处统一调用并补用例。
 - [x] **S-06a** [High] 非 `/` 开头的请求目标（绝对 URI）未统一规范化 — `runtime/request/normalize.go:35-48` 有限校验后原样返回 — 按原计划 1.2：提取 path+query 后走同一规范化，其余形式 400。
 - [x] **S-08a** [High] multipart 缺失 `boundary` 时 `RequestBodyValid` 返回 `true` — `runtime/request/parse.go:552-554` — 无 `Content-Length` 且 boundary 为空时返回 400。
