@@ -6,6 +6,9 @@ import (
 	"fast-https/infra/timeutil"
 	"fast-https/modules/cache"
 	"fast-https/runtime/response"
+	"net/http"
+	"net/textproto"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -80,6 +83,9 @@ func (pc *ProxyCache) ExpireFor(status int) int {
 
 // Serve 命中缓存时把条目还原进 ev.RR.Res，并返回状态码。
 // 未命中、客户端要求不走缓存、携带认证凭据、或者键为空都返回 false。
+//
+// 支持两级 Vary 变体匹配（CACHE-001）与 If-None-Match / If-Modified-Since
+// 条件请求 304 响应（CACHE-002）。
 func (pc *ProxyCache) Serve(ev *core.Event) (int, bool) {
 	if !pc.methodAllowed(ev.RR.Req.Method) {
 		return 0, false
@@ -87,13 +93,27 @@ func (pc *ProxyCache) Serve(ev *core.Event) (int, bool) {
 	if pc.clientDisablesCache(ev) || ev.RR.Req.HeaderFold("Authorization") != "" {
 		return 0, false
 	}
-	key := pc.CacheKey(ev)
-	if key == "" {
+	baseKey := pc.CacheKey(ev)
+	if baseKey == "" {
 		return 0, false
 	}
-	entry, ok := cache.GCacheContainer.ReadCache(key)
+	entry, ok := cache.GCacheContainer.ReadCache(baseKey)
 	if !ok {
 		return 0, false
+	}
+	if len(entry.VaryFields) > 0 {
+		if !varyMatches(ev, entry.VaryFields, entry.VaryValues) {
+			variantKey := pc.varyCacheKey(baseKey, entry.VaryFields, collectVaryValues(ev, entry.VaryFields))
+			variantEntry, vok := cache.GCacheContainer.ReadCache(variantKey)
+			if !vok || !varyMatches(ev, variantEntry.VaryFields, variantEntry.VaryValues) {
+				return 0, false
+			}
+			entry = variantEntry
+		}
+	}
+	if entry.Status == http.StatusOK && conditionalNotModified(ev, entry) {
+		ev.RR.Res = cachedNotModifiedResponse(entry)
+		return http.StatusNotModified, true
 	}
 	ev.RR.Res = cachedResponse(entry)
 	return entry.Status, true
@@ -110,8 +130,8 @@ func (pc *ProxyCache) Store(ev *core.Event, status int) {
 	if strings.Contains(strings.ToLower(ev.RR.Req.HeaderFold("Cache-Control")), "no-store") || ev.RR.Req.HeaderFold("Authorization") != "" {
 		return
 	}
-	key := pc.CacheKey(ev)
-	if key == "" || ev.RR.Res == nil {
+	baseKey := pc.CacheKey(ev)
+	if baseKey == "" || ev.RR.Res == nil {
 		return
 	}
 	if pc.responseDisablesCache(ev.RR.Res) {
@@ -121,12 +141,24 @@ func (pc *ProxyCache) Store(ev *core.Event, status int) {
 	if expire <= 0 {
 		return
 	}
-	cache.GCacheContainer.WriteCache(key, expire, pc.maxSize, pc.path, cache.CacheEntry{
-		FirstLine: ev.RR.Res.FirstLine,
-		Status:    status,
-		Headers:   cacheableHeaders(ev.RR.Res.Headers),
-		Data:      append([]byte(nil), ev.RR.Res.Body...),
-	})
+	varyFields, wildcard := parseVaryHeader(getHeaderCI(ev.RR.Res.Headers, "Vary"))
+	if wildcard {
+		return
+	}
+	varyValues := collectVaryValues(ev, varyFields)
+	entry := cache.CacheEntry{
+		FirstLine:  ev.RR.Res.FirstLine,
+		Status:     status,
+		Headers:    cacheableHeaders(ev.RR.Res.Headers),
+		Data:       append([]byte(nil), ev.RR.Res.Body...),
+		VaryFields: varyFields,
+		VaryValues: varyValues,
+	}
+	if len(varyFields) > 0 {
+		variantKey := pc.varyCacheKey(baseKey, varyFields, varyValues)
+		cache.GCacheContainer.WriteCache(variantKey, expire, pc.maxSize, pc.path, entry)
+	}
+	cache.GCacheContainer.WriteCache(baseKey, expire, pc.maxSize, pc.path, entry)
 }
 
 // clientDisablesCache 判断请求是否显式要求不使用缓存。
@@ -141,14 +173,14 @@ func (pc *ProxyCache) responseDisablesCache(res *response.Response) bool {
 	if res == nil {
 		return true
 	}
-	cc := strings.ToLower(res.Headers["Cache-Control"])
+	cc := strings.ToLower(getHeaderCI(res.Headers, "Cache-Control"))
 	if strings.Contains(cc, "no-store") || strings.Contains(cc, "no-cache") || strings.Contains(cc, "private") {
 		return true
 	}
-	if strings.TrimSpace(res.Headers["Vary"]) == "*" {
+	if _, wildcard := parseVaryHeader(getHeaderCI(res.Headers, "Vary")); wildcard {
 		return true
 	}
-	if strings.TrimSpace(res.Headers["Content-Encoding"]) != "" {
+	if strings.TrimSpace(getHeaderCI(res.Headers, "Content-Encoding")) != "" {
 		return true
 	}
 	return false
@@ -173,15 +205,173 @@ var droppedHeaders = map[string]struct{}{
 }
 
 // cacheableHeaders 复制一份可缓存的头。
+// 先按 CanonicalMIMEHeaderKey 规范化再匹配 droppedHeaders，防止非规范大小写的 Set-Cookie 绕过（CACHE-003）。
 func cacheableHeaders(headers map[string]string) map[string]string {
 	out := make(map[string]string, len(headers))
 	for key, value := range headers {
-		if _, skip := droppedHeaders[key]; skip {
+		canonical := textproto.CanonicalMIMEHeaderKey(key)
+		if _, skip := droppedHeaders[canonical]; skip {
 			continue
 		}
 		out[key] = value
 	}
 	return out
+}
+
+// getHeaderCI 按大小写无关方式从响应头 map 中读取值。
+func getHeaderCI(headers map[string]string, name string) string {
+	if v, ok := headers[name]; ok {
+		return v
+	}
+	canonical := textproto.CanonicalMIMEHeaderKey(name)
+	if v, ok := headers[canonical]; ok {
+		return v
+	}
+	for k, v := range headers {
+		if strings.EqualFold(k, name) {
+			return v
+		}
+	}
+	return ""
+}
+
+// parseVaryHeader 解析 Vary 响应头，返回规范化、排序去重后的头名列表；
+// 若包含 "*" 则 wildcard=true，按 RFC 9111 §4.1 禁止缓存。
+func parseVaryHeader(raw string) (fields []string, wildcard bool) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, false
+	}
+	seen := make(map[string]struct{})
+	for _, part := range strings.Split(raw, ",") {
+		token := strings.TrimSpace(part)
+		if token == "" {
+			continue
+		}
+		if token == "*" {
+			return nil, true
+		}
+		canonical := textproto.CanonicalMIMEHeaderKey(token)
+		if _, exists := seen[canonical]; !exists {
+			seen[canonical] = struct{}{}
+			fields = append(fields, canonical)
+		}
+	}
+	sort.Strings(fields)
+	return fields, false
+}
+
+func collectVaryValues(ev *core.Event, fields []string) map[string]string {
+	if len(fields) == 0 {
+		return nil
+	}
+	vals := make(map[string]string, len(fields))
+	for _, f := range fields {
+		vals[f] = strings.TrimSpace(ev.RR.Req.HeaderFold(f))
+	}
+	return vals
+}
+
+func varyMatches(ev *core.Event, fields []string, stored map[string]string) bool {
+	for _, f := range fields {
+		if strings.TrimSpace(ev.RR.Req.HeaderFold(f)) != stored[f] {
+			return false
+		}
+	}
+	return true
+}
+
+func (pc *ProxyCache) varyCacheKey(baseKey string, fields []string, vals map[string]string) string {
+	var b strings.Builder
+	b.WriteString(baseKey)
+	b.WriteString("|vary")
+	for _, f := range fields {
+		b.WriteByte('|')
+		b.WriteString(f)
+		b.WriteByte('=')
+		b.WriteString(vals[f])
+	}
+	return cache.GetMd5(b.String())
+}
+
+// conditionalNotModified 按 RFC 9110 §13.2.2 判定缓存命中的响应是否应返回 304 Not Modified。
+// If-None-Match 存在时只以 ETag 为准，忽略 If-Modified-Since。
+func conditionalNotModified(ev *core.Event, entry *cache.CacheEntry) bool {
+	inm := strings.TrimSpace(ev.RR.Req.HeaderFold("If-None-Match"))
+	if inm != "" {
+		etag := strings.TrimSpace(getHeaderCI(entry.Headers, "ETag"))
+		if etag == "" {
+			return false
+		}
+		return matchIfNoneMatch(inm, etag)
+	}
+
+	ims := strings.TrimSpace(ev.RR.Req.HeaderFold("If-Modified-Since"))
+	if ims == "" {
+		return false
+	}
+	lastModRaw := strings.TrimSpace(getHeaderCI(entry.Headers, "Last-Modified"))
+	if lastModRaw == "" {
+		return false
+	}
+	imsTime, err := http.ParseTime(ims)
+	if err != nil {
+		return false
+	}
+	lastModTime, err := http.ParseTime(lastModRaw)
+	if err != nil {
+		return false
+	}
+	return !lastModTime.After(imsTime)
+}
+
+// matchIfNoneMatch 按 RFC 9110 §13.1.2 弱比较规则匹配 If-None-Match 列表与响应 ETag。
+func matchIfNoneMatch(headerVal, etag string) bool {
+	if headerVal == "*" {
+		return true
+	}
+	target := stripWeakETag(etag)
+	for _, item := range strings.Split(headerVal, ",") {
+		cand := strings.TrimSpace(item)
+		if cand == "*" {
+			return true
+		}
+		if stripWeakETag(cand) == target {
+			return true
+		}
+	}
+	return false
+}
+
+func stripWeakETag(tag string) string {
+	tag = strings.TrimSpace(tag)
+	if strings.HasPrefix(tag, "W/") || strings.HasPrefix(tag, "w/") {
+		return strings.TrimSpace(tag[2:])
+	}
+	return tag
+}
+
+// notModifiedHeaders 是 304 响应按 RFC 9110 §15.4.5 应保留的元数据头。
+var notModifiedHeaders = []string{
+	"ETag",
+	"Cache-Control",
+	"Expires",
+	"Last-Modified",
+	"Vary",
+	"Content-Location",
+}
+
+func cachedNotModifiedResponse(entry *cache.CacheEntry) *response.Response {
+	res := response.ResponseInit()
+	res.FirstLine = "HTTP/1.1 304 Not Modified"
+	for _, h := range notModifiedHeaders {
+		if v := getHeaderCI(entry.Headers, h); v != "" {
+			res.SetHeader(h, v)
+		}
+	}
+	res.SetHeader("Server", "Fast-Https")
+	res.SetHeader("Date", response.CachedDate())
+	res.Body = nil
+	return res
 }
 
 // cachedResponse 把缓存条目还原成响应。
