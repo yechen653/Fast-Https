@@ -24,7 +24,8 @@
 | [tech-debt-master-plan.md](plans/tech-debt-master-plan.md) | 全仓库技术债务总清单：基线失败测试、安全/并发/性能隐患、必须补齐的功能、CI/打包/依赖/文档债务，统一编号与分期里程碑，并复核既有安全计划状态 |
 | [security-and-bugfix-followup.md](plans/security-and-bugfix-followup.md) | 安全漏洞与程序缺陷修复的遗留项：S-01 ~ S-30 复核后仍未闭环的 23 个子项（走私边界、缓存续期、限流放行、状态锁、权限、托盘退出、PID 校验等） |
 | [performance-followup.md](plans/performance-followup.md) | 精简与性能优化的遗留项：M0 基线、日志降本、HTTP/1 热路径、代理 I/O、并发与结构收敛 |
-| [upstream-failover-plan.md](plans/upstream-failover-plan.md) | 代理上游故障转移：多地址、健康检查、负载均衡（R8，未排期） |
+| [upstream-failover-plan.md](plans/upstream-failover-plan.md) | 代理上游故障转移：多地址、健康检查、负载均衡（主体已实施） |
+| [http1-stdlib-migration-plan.md](plans/http1-stdlib-migration-plan.md) | HTTP/1.1 协议栈替换为标准库 `net/http` 的实测评估、结构体盘点、功能影响分析与分阶段迁移路线（待评审） |
 | [config-autoreload-plan.md](plans/config-autoreload-plan.md) | 配置文件自动重载：watch + 防抖 + 复用 reload 链路（R7，暂缓） |
 | [cli-monitor-followup.md](plans/cli-monitor-followup.md) | CLI 与 Monitor 改造计划落地后的遗留：未跑的验收、文档过时、可选的 `cert renew` |
 
