@@ -50,6 +50,21 @@ func ValidateConfigFileWithWarnings(configPath string) ([]string, error) {
 	return validateConfigAt(configPath, liveValidateOpts(filepath.Dir(configPath)))
 }
 
+// ValidateConfigFileStrict 在默认校验基础上启用严格模式：主配置与 include 站点文件中
+// 出现任何未知 JSON 字段均直接返回错误，用于防止拼错安全/限流字段静默失效（CFG-001）。
+func ValidateConfigFileStrict(configPath string) error {
+	opts := liveValidateOpts(filepath.Dir(configPath))
+	opts.strictUnknownFields = true
+	warnings, err := validateConfigAt(configPath, opts)
+	if err != nil {
+		return err
+	}
+	for _, w := range warnings {
+		logging.ConsoleLog.Warn().Msg(w)
+	}
+	return nil
+}
+
 // ValidateConfigTree 校验一棵候选目录：<root>/fast-https.json 与其 http.include。
 // include 与相对证书路径按 root 解析，不读线上 conf.d；证书若不在候选树里，
 // 再查额外的解析基准（线上配置目录）与运行期证书目录。
@@ -90,6 +105,8 @@ type validateOpts struct {
 	certBases []string
 	// warn 非 nil 时，非致命的校验问题写进调用方的告警列表而不是报错。
 	warn *[]string
+	// strictUnknownFields 为真时，遇到未知 JSON 字段直接报错而非仅记告警（CFG-001）。
+	strictUnknownFields bool
 }
 
 func validateConfigAt(configPath string, opts validateOpts) ([]string, error) {
@@ -106,6 +123,14 @@ func validateConfigAt(configPath string, opts validateOpts) ([]string, error) {
 	var warnings []string
 	// 告警统一由这里收集，逐 server 校验只负责记录。
 	opts.warn = &warnings
+
+	var strictRoot schema.Config
+	if uerr := schema.UnmarshalStrict(content, &strictRoot); uerr != nil {
+		if opts.strictUnknownFields {
+			return nil, fmt.Errorf("strict config parse failed (%s): %w", configPath, uerr)
+		}
+		warnings = append(warnings, fmt.Sprintf("unknown field in config %s: %v", configPath, uerr))
+	}
 
 	baseDir := opts.certBase
 	if baseDir == "" {
@@ -264,6 +289,15 @@ func validateIncludes(includes []string, rootBaseDir string, opts validateOpts) 
 		var s schema.Server
 		if err := schema.Unmarshal(content, &s); err != nil {
 			return nil, fmt.Errorf("parse include json failed (%s): %w", path, err)
+		}
+		var strictServer schema.Server
+		if uerr := schema.UnmarshalStrict(content, &strictServer); uerr != nil {
+			if opts.strictUnknownFields {
+				return nil, fmt.Errorf("strict include parse failed (%s): %w", path, uerr)
+			}
+			if opts.warn != nil {
+				*opts.warn = append(*opts.warn, fmt.Sprintf("unknown field in include %s: %v", path, uerr))
+			}
 		}
 
 		if err := validateServerWith(&s, filepath.Dir(path), rootBaseDir, path, true, opts); err != nil {

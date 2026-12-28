@@ -218,7 +218,7 @@
 
 ### 7.1 schema 与加载
 
-- [ ] **CFG-001** [P1][缺陷] 未知 JSON 字段被静默忽略 — `config/internal/schema/schema.go:18-22` — 拼错的安全/限制字段无声失效 — `check`/`reload` 提供严格模式（`DisallowUnknownFields`）并默认告警。
+- [x] **CFG-001** [P1][缺陷] 未知 JSON 字段被静默忽略 — `config/internal/schema/schema.go:18-22` — 拼错的安全/限制字段无声失效 — `check`/`reload` 提供严格模式（`DisallowUnknownFields`）并默认告警。
 - [ ] **CFG-002** [P2][缺陷] `listen` 数字接受小数 — `config/internal/schema/schema.go:30-45` — `80.5` 被格式化成字符串进入后续流程 — 只接受整数。
 - [ ] **CFG-003** [P2][缺陷] 空 `listen` 列表序列化为 `[]` — `config/internal/schema/schema.go:63-72` — 无法区分缺省与错误 — 校验入口拒绝空列表。
 - [ ] **CFG-004** [P2][缺陷] 未知路径类型静默回落为 `LOCAL` — `config/internal/loader/convert.go:307-324` — 拼错可能意外开放静态目录 — 校验阶段报错。

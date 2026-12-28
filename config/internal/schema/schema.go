@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 
@@ -18,6 +19,20 @@ import (
 // // 与 /* */ 注释、尾随逗号，解析结果与纯 JSON 完全一致。
 func Unmarshal(data []byte, v any) error {
 	return jsonc.Unmarshal(data, v)
+}
+
+// UnmarshalStrict 以 DisallowUnknownFields 严格解析 JSONC，遇到未知字段或尾随数据时返回错误（CFG-001）。
+func UnmarshalStrict(data []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(jsonc.StripComments(data)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return fmt.Errorf("unexpected trailing JSON data")
+	}
+	return nil
 }
 
 // FlexString 兼容 "listen": 8080（数字）与 "listen": "8080"（字符串）两种写法。

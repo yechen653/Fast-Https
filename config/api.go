@@ -21,6 +21,9 @@ func ValidateConfigFile(path string) error { return validate.ValidateConfigFile(
 func ValidateConfigFileWithWarnings(path string) ([]string, error) {
 	return validate.ValidateConfigFileWithWarnings(path)
 }
+func ValidateConfigFileStrict(path string) error {
+	return validate.ValidateConfigFileStrict(path)
+}
 
 func ValidateConfigTree(root string, certBases ...string) ([]string, error) {
 	return validate.ValidateConfigTree(root, certBases...)
