@@ -367,6 +367,12 @@ func validateProxy(proxy schema.Proxy) error {
 	if proxy.TunnelIdleTimeout < 0 {
 		return fmt.Errorf("proxy.tunnel_idle_timeout must be >= 0, got %d", proxy.TunnelIdleTimeout)
 	}
+	if proxy.UpstreamKeepalive < 0 {
+		return fmt.Errorf("proxy.upstream_keepalive must be >= 0, got %d", proxy.UpstreamKeepalive)
+	}
+	if proxy.KeepaliveTimeout < 0 {
+		return fmt.Errorf("proxy.keepalive_timeout must be >= 0, got %d", proxy.KeepaliveTimeout)
+	}
 	for i, raw := range proxy.TrustedProxies {
 		item := strings.TrimSpace(raw)
 		if item == "" {

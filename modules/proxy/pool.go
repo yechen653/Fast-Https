@@ -5,6 +5,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"fast-https/config"
 	"fast-https/infra/logging"
 )
 
@@ -17,6 +18,12 @@ import (
 var upstreamPoolInstance = newConnPool(8, 30*time.Second)
 
 func upstreamPool() *connPool { return upstreamPoolInstance }
+
+// ReconcilePool 按当前配置的 upstream_keepalive / keepalive_timeout 动态调整全局连接池参数（PRX-009）。
+func ReconcilePool() {
+	p := config.Current().Proxy
+	upstreamPoolInstance.reconfigure(p.UpstreamKeepaliveMax(), p.KeepaliveTimeoutDuration())
+}
 
 // timeNow 仅供测试注入时钟。
 var timeNow = time.Now
@@ -44,6 +51,48 @@ func newConnPool(maxIdle int, idleTTL time.Duration) *connPool {
 	return cp
 }
 
+func (cp *connPool) reconfigure(maxIdle int, idleTTL time.Duration) {
+	if maxIdle <= 0 {
+		maxIdle = 8
+	}
+	if idleTTL <= 0 {
+		idleTTL = 30 * time.Second
+	}
+	var toClose []*Proxy
+	cp.mu.Lock()
+	cp.maxIdle = maxIdle
+	cp.idleTTL = idleTTL
+	now := timeNow()
+	for addr, list := range cp.idle {
+		kept := list[:0]
+		for _, item := range list {
+			if now.Sub(item.lastUsed) >= idleTTL {
+				toClose = append(toClose, item.p)
+				cp.idleCount.Add(-1)
+				continue
+			}
+			kept = append(kept, item)
+		}
+		if len(kept) > maxIdle {
+			excess := len(kept) - maxIdle
+			for _, item := range kept[:excess] {
+				toClose = append(toClose, item.p)
+				cp.idleCount.Add(-1)
+			}
+			kept = kept[excess:]
+		}
+		if len(kept) == 0 {
+			delete(cp.idle, addr)
+		} else {
+			cp.idle[addr] = kept
+		}
+	}
+	cp.mu.Unlock()
+	for _, p := range toClose {
+		_ = p.Close()
+	}
+}
+
 // get 借一条到 addr 的空闲连接；没有就 dial。空闲过久的连接上游
 // 可能已经关闭，直接丢弃。
 func (cp *connPool) get(addr string, dial func() (*Proxy, error)) (*Proxy, error) {
@@ -54,13 +103,14 @@ func (cp *connPool) get(addr string, dial func() (*Proxy, error)) (*Proxy, error
 		pc := cp.idle[addr][last]
 		cp.idle[addr] = cp.idle[addr][:last]
 		cp.idleCount.Add(-1)
+		ttl := cp.idleTTL
 		cp.mu.Unlock()
 
-		if timeNow().Sub(pc.lastUsed) < cp.idleTTL {
+		if timeNow().Sub(pc.lastUsed) < ttl {
 			pc.p.reused = true
 			return pc.p, nil
 		}
-		pc.p.Close()
+		_ = pc.p.Close()
 		cp.mu.Lock()
 	}
 	cp.mu.Unlock()
@@ -75,7 +125,7 @@ func (cp *connPool) put(addr string, p *Proxy) {
 	cp.mu.Lock()
 	if len(cp.idle[addr]) >= cp.maxIdle {
 		cp.mu.Unlock()
-		p.Close()
+		_ = p.Close()
 		return
 	}
 	cp.idle[addr] = append(cp.idle[addr], &pooledIdle{p: p, lastUsed: timeNow()})

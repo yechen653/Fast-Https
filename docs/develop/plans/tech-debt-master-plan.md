@@ -139,7 +139,7 @@
 - [ ] **PRX-006** [P2][可靠性] 连接池 Close 错误被忽略 — `modules/proxy/pool.go:63,78,125`（G104） — 同上。
 - [ ] **PRX-007** [P2][可靠性] `proxy_read.go` 读取路径错误被忽略 — `modules/proxy/proxy_read.go:65,337,345`（G104） — 同上。
 - [ ] **PRX-008** [P2][可维护性] `tryToParse` 81 行 — `modules/proxy/proxy_read.go:47` — 状态机难以审查（S-09 中负数 `NeedRead` 撞状态码同源） — 拆分并以表驱动测试覆盖每个状态。
-- [ ] **PRX-009** [P2][性能] 连接池容量写死 `newConnPool(8, 30*time.Second)` — `modules/proxy/pool.go:17` — 高并发下池过小，空闲时间不可调 — 增加 `upstream_keepalive`/`keepalive_timeout` 配置。
+- [x] **PRX-009** [P2][性能] 连接池容量写死 `newConnPool(8, 30*time.Second)` — `modules/proxy/pool.go:17` — 高并发下池过小，空闲时间不可调 — 增加 `upstream_keepalive`/`keepalive_timeout` 配置。
 - [ ] **PRX-010** [P3][可维护性] `ProxyAddr string // TODO: upstream` — `modules/proxy/event_proxy.go:23` — 多上游未实现的占位注释 — 随 FEAT-001（多上游）一并处理。
 - [ ] **PRX-011** [P2][安全] `InsecureSkipVerify` 配置项可被打开 — `modules/proxy/tls.go:58`（G402） — 需审计日志与醒目告警 — 开启时启动日志 WARN，并在 `diagnose` 中列为风险项。
 - [x] **PRX-012** [P1][依赖] GO-2026-7051 可达：`ReadKeepAlive.Read → tls.Conn.Read → idna.ToASCII` — `modules/proxy/proxy_read.go:229` — 构造的主机名可导致 CPU 耗尽 — 升级 `golang.org/x/net` 至 ≥ v0.64.0（见 DEP-001）。

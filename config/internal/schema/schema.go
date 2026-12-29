@@ -262,6 +262,8 @@ type Proxy struct {
 	PreserveHost      *bool        `json:"preserve_host"`
 	UpstreamTimeout   int          `json:"upstream_timeout"`
 	TunnelIdleTimeout int          `json:"tunnel_idle_timeout"`
+	UpstreamKeepalive int          `json:"upstream_keepalive,omitempty"`
+	KeepaliveTimeout  int          `json:"keepalive_timeout,omitempty"`
 }
 
 // ForwardedFor 是 X-Forwarded-For 链的配置。max_hops 为 0 表示不限制。

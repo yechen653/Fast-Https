@@ -168,6 +168,8 @@ func convertProxy(jp schema.Proxy) (model.Proxy, error) {
 		PreserveHost:        jp.PreserveHost == nil || *jp.PreserveHost,
 		UpstreamTimeout:     jp.UpstreamTimeout,
 		TunnelIdleTimeout:   jp.TunnelIdleTimeout,
+		UpstreamKeepalive:   jp.UpstreamKeepalive,
+		KeepaliveTimeout:    jp.KeepaliveTimeout,
 	}
 	for i, raw := range jp.TrustedProxies {
 		item := strings.TrimSpace(raw)

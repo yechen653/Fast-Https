@@ -86,6 +86,7 @@ func afterListen() {
 	// 启动与 reload 走同一条路径——reload 只重建运行期有差异的部分，
 	// 配置没变时不打断 certmagic 的续期调度。
 	certmanager.Reconcile()
+	proxy.ReconcilePool()
 	proxy.SyncActiveProbes(config.Current())
 }
 

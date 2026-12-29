@@ -315,6 +315,8 @@ type ProxyConfig struct {
 	PreserveHost      *bool              `json:"preserve_host"`
 	UpstreamTimeout   int                `json:"upstream_timeout"`
 	TunnelIdleTimeout int                `json:"tunnel_idle_timeout"`
+	UpstreamKeepalive int                `json:"upstream_keepalive,omitempty"`
+	KeepaliveTimeout  int                `json:"keepalive_timeout,omitempty"`
 }
 
 // PreserveHostEnabled 报告是否透传客户端 Host。未配置时为 true。
@@ -332,6 +334,8 @@ type Proxy struct {
 	PreserveHost        bool
 	UpstreamTimeout     int
 	TunnelIdleTimeout   int
+	UpstreamKeepalive   int
+	KeepaliveTimeout    int
 	TrustedPrefixes     []netip.Prefix
 	RealIPPrefixes      []netip.Prefix
 }
@@ -399,6 +403,22 @@ func (p Proxy) TunnelIdleTimeoutDuration() time.Duration {
 		return 0
 	}
 	return time.Duration(p.TunnelIdleTimeout) * time.Second
+}
+
+// UpstreamKeepaliveMax 返回每个上游分组保留的最大空闲连接数；未配置时默认 8（PRX-009）。
+func (p Proxy) UpstreamKeepaliveMax() int {
+	if p.UpstreamKeepalive <= 0 {
+		return 8
+	}
+	return p.UpstreamKeepalive
+}
+
+// KeepaliveTimeoutDuration 返回上游空闲连接在池中的最大存活时长；未配置时默认 30s（PRX-009）。
+func (p Proxy) KeepaliveTimeoutDuration() time.Duration {
+	if p.KeepaliveTimeout <= 0 {
+		return 30 * time.Second
+	}
+	return time.Duration(p.KeepaliveTimeout) * time.Second
 }
 
 // TLSConfig 是全局 TLS 段。DefaultCertificate 只在 SNI 未命中任何站点
