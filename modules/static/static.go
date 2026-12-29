@@ -26,6 +26,35 @@ func Register() {
 	core.RegisterHandler(config.LOCAL, HandelSlash, StaticEvent, nil)
 }
 
+// openPrecompressed 查找与原文件同名的预压缩旁路文件（.br / .gz，即 nginx gzip_static）。
+// 仅当旁路文件落在站点根内、通过符号链接策略检查、且修改时间不早于原文件时才复用，
+// 防止原文件更新后误发过期的预压缩产物（STA-010）。
+func openPrecompressed(origPath, encoding, staticRoot, policy string, origModTime time.Time) (*os.File, int64, bool) {
+	var ext string
+	switch encoding {
+	case "br":
+		ext = ".br"
+	case "gzip":
+		ext = ".gz"
+	default:
+		return nil, 0, false
+	}
+	cand := origPath + ext
+	cleanCand, inRoot := staticPathInRoot(staticRoot, cand)
+	if !inRoot || symlinkBlocked(policy, staticRoot, cleanCand) {
+		return nil, 0, false
+	}
+	f, sz, mod := fileFdSize(cleanCand)
+	if f == nil {
+		return nil, 0, false
+	}
+	if mod.Before(origModTime) {
+		f.Close()
+		return nil, 0, false
+	}
+	return f, sz, true
+}
+
 // don't forget closing file.
 func fileFdSize(pathName string) (file *os.File, size int64, modtime time.Time) {
 	var err error
@@ -289,16 +318,23 @@ func getResBytes(log *dynlog.DynLogger, lisdata *listener.ListenCfg,
 		} else {
 			encoding = compress.Wanted(lisdata.Zip, acceptEncoding(ev))
 			if encoding != "" {
-				// 按块从文件流式压缩，避免把原文整体读进内存；输出缓冲
-				// 是为了先拿到压缩体长度写 Content-Length。
-				compressed, err := compress.CompressReader(file, encoding)
-				file.Close()
-				file = nil
-				if err != nil {
-					return -10
+				// STA-010：优先查找同名预压缩旁路文件（.br / .gz），直接走流式/零拷贝发送，省去实时压缩 CPU。
+				if preFile, preSize, ok := openPrecompressed(name, encoding, lisdata.StaticRoot, lisdata.SymlinkPolicy, modtime); ok {
+					file.Close()
+					file = preFile
+					file_size = preSize
+				} else {
+					// 按块从文件流式压缩，避免把原文整体读进内存；输出缓冲
+					// 是为了先拿到压缩体长度写 Content-Length。
+					compressed, err := compress.CompressReader(file, encoding)
+					file.Close()
+					file = nil
+					if err != nil {
+						return -10
+					}
+					payload = compressed
+					stream = false
 				}
-				payload = compressed
-				stream = false
 			} else {
 				// 配置允许压缩、文件也满足条件，只剩客户端没要（或只要了
 				// 未启用的编码）。与配置跳过区分开，便于排查“为什么没压缩”。
@@ -330,7 +366,7 @@ func getResBytes(log *dynlog.DynLogger, lisdata *listener.ListenCfg,
 	rr.Res.SetHeader("Accept-Ranges", "bytes")
 	rr.Res.SetHeader("ETag", etag)
 	rr.Res.SetHeader("Last-Modified", lastModified)
-	if !stream {
+	if encoding != "" {
 		rr.Res.SetHeader("Content-Encoding", encoding)
 	}
 	if lisdata.Zip != config.ZIP_NONE {

@@ -186,7 +186,7 @@
 - [ ] **STA-007** [P2][可维护性] `getResBytes` 268 行（全仓最长） — `modules/static/static.go:131` — 条件请求、Range、压缩、HEAD、日志混在一起 — 拆为 `resolveFile`/`evalConditional`/`evalRange`/`writeBody`。
 - [ ] **STA-008** [P2][可靠性] 静态写出路径 15 处错误被忽略 — `modules/static/static.go:41,46,73,76,224,239,273,326,331,340,360,369,373,376,387`（G104） — 客户端断开等错误不可见 — 统一处理并计数。
 - [ ] **STA-009** [P2][性能] 每请求 `strings.Split` 查 MIME — performance-followup PERF-033 — 预建扩展名表。
-- [ ] **STA-010** [P2][功能缺失] 未使用预压缩文件（`.gz`/`.br` 旁路文件，即 nginx `gzip_static`） — `modules/static` — 每次实时压缩浪费 CPU — 存在同名预压缩文件且客户端接受时直接发送。
+- [x] **STA-010** [P2][功能缺失] 未使用预压缩文件（`.gz`/`.br` 旁路文件，即 nginx `gzip_static`） — `modules/static` — 每次实时压缩浪费 CPU — 存在同名预压缩文件且客户端接受时直接发送。
 - [x] **STA-011** 已合并到 DOC-002。
 - [ ] **STA-012** [P2][安全] 压缩已压缩类型/含秘密页面的 BREACH 风险未评估 — `modules/compress` — 已有 `zip_skip_types` 跳过列表（`modules/static/compression.go:18`、`modules/proxy/compress.go:53`），但对含 CSRF token 的动态 HTML 压缩有 BREACH 风险且无最小长度阈值 — 评估默认跳过列表是否覆盖常见已压缩类型，增加最小压缩长度，并在文档中说明 BREACH 风险。
 - [x] **STA-013** [P1][规范] 重定向固定 301 且不区分方法 — `modules/rewrite/rewrite.go:16` — POST 被浏览器改为 GET；301 被永久缓存难以撤回 — 支持配置 301/302/307/308，默认 302 或 308。
