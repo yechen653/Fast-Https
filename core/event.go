@@ -2,6 +2,7 @@
 package core
 
 import (
+	"errors"
 	"fast-https/config"
 	"fast-https/infra/logging"
 	"fast-https/runtime/listener"
@@ -100,10 +101,8 @@ func NewEvent(l *listener.Listener, conn net.Conn) *Event {
 }
 
 func (ev *Event) CheckIfTimeOut(err error) bool {
-	if neterr, ok := err.(net.Error); ok && neterr.Timeout() {
-		return true
-	}
-	return false
+	var neterr net.Error
+	return errors.As(err, &neterr) && neterr.Timeout()
 }
 
 // readBufPool 复用热路径上的读缓冲。池化 *[]byte 避免 Put([]byte) 产生切片头装箱分配（SA6002）。
@@ -154,6 +153,9 @@ func (ev *Event) ReadRequestInto(buf []byte) []byte {
 }
 
 func (ev *Event) WriteResponse(data []byte) error {
+	if ev == nil || ev.EventWrite == nil {
+		return errors.New("core: nil EventWrite")
+	}
 	return ev.EventWrite(ev, data)
 }
 

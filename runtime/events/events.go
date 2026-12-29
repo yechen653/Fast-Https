@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"fast-https/config"
 	"fast-https/core"
 	"fast-https/infra/color"
@@ -528,6 +529,10 @@ func EventWrite(ev *core.Event, _data []byte) error {
 				logging.PrintWarn("Error --core "+ev.Conn.RemoteAddr().String()+" writing to client ", err.Error())
 				return err
 			}
+		}
+		if n == 0 {
+			ev.Reuse = false
+			return io.ErrShortWrite
 		}
 		data = data[n:]
 	}
