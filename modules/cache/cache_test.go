@@ -9,7 +9,7 @@ import (
 )
 
 func TestWriteThenReadReturnsReplayableEntry(t *testing.T) {
-	key := GetMd5(t.Name())
+	key := HashKey(t.Name())
 	dir := t.TempDir()
 	defer discard(key)
 
@@ -39,7 +39,7 @@ func TestWriteThenReadReturnsReplayableEntry(t *testing.T) {
 // 缓存按写入时确定的绝对时间过期，命中读取不得顺延 Expire，
 // 且过期条目即使清理协程尚未扫描也必须立即按未命中返回。
 func TestReadDoesNotRefreshExpire(t *testing.T) {
-	key := GetMd5(t.Name())
+	key := HashKey(t.Name())
 	dir := t.TempDir()
 	defer discard(key)
 
@@ -72,7 +72,7 @@ func TestReadDoesNotRefreshExpire(t *testing.T) {
 }
 
 func TestExpireCacheRemovesExpiredEntry(t *testing.T) {
-	key := GetMd5(t.Name())
+	key := HashKey(t.Name())
 	dir := t.TempDir()
 	defer discard(key)
 
@@ -98,7 +98,7 @@ func TestExpireCacheRemovesExpiredEntry(t *testing.T) {
 }
 
 func TestWriteCacheRespectsMaxSize(t *testing.T) {
-	key := GetMd5(t.Name())
+	key := HashKey(t.Name())
 	dir := t.TempDir()
 	defer discard(key)
 
@@ -120,7 +120,7 @@ func TestWriteCacheRespectsMaxSize(t *testing.T) {
 }
 
 func TestReadCacheMissesWhenFileIsGone(t *testing.T) {
-	key := GetMd5(t.Name())
+	key := HashKey(t.Name())
 	dir := t.TempDir()
 	defer discard(key)
 
@@ -143,7 +143,7 @@ func TestReadCacheMissesWhenFileIsGone(t *testing.T) {
 }
 
 func TestReadCacheRejectsLegacyEntry(t *testing.T) {
-	key := GetMd5(t.Name())
+	key := HashKey(t.Name())
 	dir := t.TempDir()
 	defer discard(key)
 

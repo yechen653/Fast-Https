@@ -26,7 +26,7 @@ func TestConcurrentWriteReadExpireKeepsEveryEntry(t *testing.T) {
 	for g := 0; g < writers; g++ {
 		for i := 0; i < perWriter; i++ {
 			records = append(records, record{
-				key:  GetMd5(fmt.Sprintf("%s/%d/%d", t.Name(), g, i)),
+				key:  HashKey(fmt.Sprintf("%s/%d/%d", t.Name(), g, i)),
 				body: fmt.Sprintf("body-%d-%d", g, i),
 			})
 		}
@@ -148,7 +148,7 @@ func TestConcurrentWritesToSameKeyStayConsistent(t *testing.T) {
 		writers = 8
 		perG    = 10
 	)
-	key := GetMd5(t.Name())
+	key := HashKey(t.Name())
 	dir := t.TempDir()
 	defer func() {
 		GCacheContainer.Index.Remove(key)
@@ -233,7 +233,7 @@ func TestConcurrentWritesToSameKeyStayConsistent(t *testing.T) {
 // miss 语义把索引摘掉（见 ReadCache 的 unindex），拿它当队列进度会误判。
 func waitQueueDrained(t *testing.T, dir string) {
 	t.Helper()
-	key := GetMd5(t.Name() + "/sentinel")
+	key := HashKey(t.Name() + "/sentinel")
 	defer func() {
 		GCacheContainer.Index.Remove(key)
 		GCacheContainer.release(key)

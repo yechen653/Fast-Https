@@ -53,7 +53,7 @@ func (pc *ProxyCache) CacheKey(ev *core.Event) string {
 	if pc.zone == "" || pc.path == "" {
 		return ""
 	}
-	return cache.GetMd5(pc.zone + "|" + ev.GetCommandParsedStr("$host$request_uri"))
+	return cache.HashKey(pc.zone + "|" + ev.GetCommandParsedStr("$host$request_uri"))
 }
 
 // ExpireFor 返回状态码对应的缓存时长（秒），0 表示该响应不缓存。
@@ -81,44 +81,109 @@ func (pc *ProxyCache) ExpireFor(status int) int {
 	return fallback
 }
 
-// Serve 命中缓存时把条目还原进 ev.RR.Res，并返回状态码。
+// Serve 命中新鲜缓存时把条目还原进 ev.RR.Res，并返回状态码。
 // 未命中、客户端要求不走缓存、携带认证凭据/Range、或者键为空都返回 false。
 //
 // 支持两级 Vary 变体匹配（CACHE-001）与 If-None-Match / If-Modified-Since
 // 条件请求 304 响应（CACHE-002）。
 func (pc *ProxyCache) Serve(ev *core.Event) (int, bool) {
-	if !pc.methodAllowed(ev.RR.Req.Method) {
+	status, state, _ := pc.ServeWithStale(ev)
+	if state != cache.CacheFresh {
 		return 0, false
 	}
+	return status, true
+}
+
+// ServeWithStale 按 RFC 5861 查找缓存：
+//   - CacheFresh：直接填充 ev.RR.Res 并返回；
+//   - CacheStaleRevalidate：直接填充陈旧响应到 ev.RR.Res，调用方应异步单飞回源刷新；
+//   - CacheStaleError：不填充 ev.RR.Res，仅返回陈旧条目，供调用方在上游故障/5xx 时兜底；
+//   - CacheMiss：未命中。
+func (pc *ProxyCache) ServeWithStale(ev *core.Event) (int, cache.CacheStatus, *cache.CacheEntry) {
+	if !pc.methodAllowed(ev.RR.Req.Method) {
+		return 0, cache.CacheMiss, nil
+	}
 	if pc.clientDisablesCache(ev) || ev.RR.Req.HeaderFold("Authorization") != "" || ev.RR.Req.HeaderFold("Range") != "" {
-		return 0, false
+		return 0, cache.CacheMiss, nil
 	}
 	baseKey := pc.CacheKey(ev)
 	if baseKey == "" {
-		return 0, false
+		return 0, cache.CacheMiss, nil
 	}
 	ev.CacheLookup = true
-	entry, ok := cache.GCacheContainer.ReadCache(baseKey)
-	if !ok {
-		return 0, false
+	entry, state := cache.GCacheContainer.ReadCacheWithStale(baseKey)
+	if state == cache.CacheMiss || entry == nil {
+		return 0, cache.CacheMiss, nil
 	}
 	if len(entry.VaryFields) > 0 {
 		if !varyMatches(ev, entry.VaryFields, entry.VaryValues) {
 			variantKey := pc.varyCacheKey(baseKey, entry.VaryFields, collectVaryValues(ev, entry.VaryFields))
-			variantEntry, vok := cache.GCacheContainer.ReadCache(variantKey)
-			if !vok || !varyMatches(ev, variantEntry.VaryFields, variantEntry.VaryValues) {
-				return 0, false
+			variantEntry, vState := cache.GCacheContainer.ReadCacheWithStale(variantKey)
+			if vState == cache.CacheMiss || variantEntry == nil || !varyMatches(ev, variantEntry.VaryFields, variantEntry.VaryValues) {
+				return 0, cache.CacheMiss, nil
 			}
 			entry = variantEntry
+			state = vState
 		}
 	}
+	if state == cache.CacheStaleError {
+		return 0, cache.CacheStaleError, entry
+	}
+	return pc.applyCachedEntry(ev, entry), state, entry
+}
+
+// ServeStaleEntry 将陈旧缓存条目还原到 ev.RR.Res（用于 RFC 5861 stale-if-error 故障兜底）。
+func (pc *ProxyCache) ServeStaleEntry(ev *core.Event, entry *cache.CacheEntry) int {
+	return pc.applyCachedEntry(ev, entry)
+}
+
+func (pc *ProxyCache) applyCachedEntry(ev *core.Event, entry *cache.CacheEntry) int {
 	ev.CacheHit = true
 	if entry.Status == http.StatusOK && conditionalNotModified(ev, entry) {
 		ev.RR.Res = cachedNotModifiedResponse(entry)
-		return http.StatusNotModified, true
+		return http.StatusNotModified
 	}
 	ev.RR.Res = cachedResponse(entry)
-	return entry.Status, true
+	return entry.Status
+}
+
+// isStaleIfErrorStatus 按 RFC 5861 §4 判定哪些上游状态码允许触发 stale-if-error 兜底。
+// 仅限 500/502/503/504；404/401/403 等 4xx 为上游明确业务/鉴权结论，绝不兜底。
+func isStaleIfErrorStatus(status int) bool {
+	switch status {
+	case http.StatusInternalServerError,
+		http.StatusBadGateway,
+		http.StatusServiceUnavailable,
+		http.StatusGatewayTimeout:
+		return true
+	}
+	return false
+}
+
+// parseStaleDirectives 从响应 Cache-Control 解析 RFC 5861 的 stale-while-revalidate 与 stale-if-error 秒数。
+func parseStaleDirectives(cc string) (swr, sie int) {
+	if strings.TrimSpace(cc) == "" {
+		return 0, 0
+	}
+	for _, part := range strings.Split(cc, ",") {
+		k, v, ok := strings.Cut(part, "=")
+		if !ok {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(k))
+		val := strings.Trim(strings.TrimSpace(v), `"`)
+		secs, err := strconv.Atoi(val)
+		if err != nil || secs <= 0 {
+			continue
+		}
+		switch key {
+		case "stale-while-revalidate":
+			swr = secs
+		case "stale-if-error":
+			sie = secs
+		}
+	}
+	return swr, sie
 }
 
 // Store 把当前响应写入缓存。status 为上游返回的状态码。
@@ -162,11 +227,12 @@ func (pc *ProxyCache) Store(ev *core.Event, status int) {
 		VaryFields: varyFields,
 		VaryValues: varyValues,
 	}
+	swr, sie := parseStaleDirectives(getHeaderCI(ev.RR.Res.Headers, "Cache-Control"))
 	if len(varyFields) > 0 {
 		variantKey := pc.varyCacheKey(baseKey, varyFields, varyValues)
-		cache.GCacheContainer.WriteCache(variantKey, expire, pc.maxSize, pc.path, entry)
+		cache.GCacheContainer.WriteCacheWithStale(variantKey, expire, swr, sie, pc.maxSize, pc.path, entry)
 	}
-	cache.GCacheContainer.WriteCache(baseKey, expire, pc.maxSize, pc.path, entry)
+	cache.GCacheContainer.WriteCacheWithStale(baseKey, expire, swr, sie, pc.maxSize, pc.path, entry)
 }
 
 // clientDisablesCache 判断请求是否显式要求不使用缓存。
@@ -313,7 +379,7 @@ func (pc *ProxyCache) varyCacheKey(baseKey string, fields []string, vals map[str
 		b.WriteByte('=')
 		b.WriteString(vals[f])
 	}
-	return cache.GetMd5(b.String())
+	return cache.HashKey(b.String())
 }
 
 // conditionalNotModified 按 RFC 9110 §13.2.2 判定缓存命中的响应是否应返回 304 Not Modified。

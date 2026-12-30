@@ -1,18 +1,19 @@
-// Package cache 实现反向代理响应缓存：以请求 MD5 为键落盘，内存用 map 索引过期时间。
+// Package cache 实现反向代理响应缓存：以请求 SHA-256 哈希为键落盘，内存用 map 索引过期时间。
 //
 // 一条缓存由两部分组成：内存里的 CacheNode 只记录过期时间与落盘位置，
 // 磁盘上的 CacheEntry 保存可直接回放的响应（状态行、头部、响应体）。
 package cache
 
 import (
-	"crypto/md5"
+	"container/list"
+	"crypto/sha256"
 	"encoding/gob"
 	"encoding/hex"
 	"fast-https/config"
 	"fast-https/infra/logging"
 	"os"
 	"path/filepath"
-	"container/list"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -21,12 +22,37 @@ import (
 // cacheQueueSize 是异步落盘队列长度。队列满时丢弃本次写入，而不是阻塞请求协程。
 const cacheQueueSize = 1000
 
+// CacheStatus 描述一次缓存读取的新鲜度状态（RFC 5861）。
+type CacheStatus uint8
+
+const (
+	CacheMiss CacheStatus = iota
+	CacheFresh
+	CacheStaleRevalidate
+	CacheStaleError
+)
+
 // CacheNode 是内存索引里的一条缓存元数据。
 type CacheNode struct {
-	Expire int    // 过期时刻，Unix 秒
-	Valid  int    // 有效时长，秒；命中后按它顺延过期时间
-	Path   string // 落盘目录
-	Md5    string // 缓存键
+	Expire               int    // 新鲜度过期时刻，Unix 秒
+	Valid                int    // 有效时长，秒
+	StaleWhileRevalidate int    // RFC 5861 stale-while-revalidate 截止时刻，Unix 秒（<= Expire 表示未启用）
+	StaleIfError         int    // RFC 5861 stale-if-error 截止时刻，Unix 秒（<= Expire 表示未启用）
+	Path                 string // 落盘目录
+	Md5                  string // 缓存键（SHA-256 十六进制串，保留字段名兼容已有磁盘 gob 编码）
+	Version              uint64 // 写入版本号，用于并发覆盖时防止旧写入回滚/释放错配（CACHE-006）
+}
+
+// hardExpire 返回条目在磁盘与索引中需要保留的最晚时刻（覆盖新鲜期及 RFC 5861 陈旧窗口）。
+func (n *CacheNode) hardExpire() int {
+	h := n.Expire
+	if n.StaleWhileRevalidate > h {
+		h = n.StaleWhileRevalidate
+	}
+	if n.StaleIfError > h {
+		h = n.StaleIfError
+	}
+	return h
 }
 
 // CacheHead 是 CacheNode 在磁盘条目里的副本。
@@ -57,6 +83,7 @@ type CacheContainer struct {
 
 	mu         sync.Mutex
 	sizes      map[string]int
+	versions   map[string]uint64
 	zones      map[string]string
 	zoneTotals map[string]int
 	zoneLRU    map[string]*list.List
@@ -113,6 +140,7 @@ func newCacheContainerWithCaps(hotEntries, hotBytes int) *CacheContainer {
 	return &CacheContainer{
 		Index:      NewCacheIndex(),
 		sizes:      make(map[string]int),
+		versions:   make(map[string]uint64),
 		zones:      make(map[string]string),
 		zoneTotals: make(map[string]int),
 		zoneLRU:    make(map[string]*list.List),
@@ -124,9 +152,9 @@ func newCacheContainerWithCaps(hotEntries, hotBytes int) *CacheContainer {
 	}
 }
 
-// GetMd5 计算缓存键。缓存键由 proxy_cache.key 规则串生成。
-func GetMd5(str string) string {
-	sum := md5.Sum([]byte(str))
+// HashKey 计算缓存键的 SHA-256 十六进制哈希，避免 MD5 碰撞导致的缓存投毒（CACHE-007）。
+func HashKey(str string) string {
+	sum := sha256.Sum256([]byte(str))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -138,7 +166,7 @@ func (CC *CacheContainer) WriteToDisk() {
 	for entry := range CacheChan {
 		if err := writeEntryToDisk(entry); err != nil {
 			logging.PrintErr("proxy cache write failed: ", err)
-			CC.release(entry.Head.Md5)
+			CC.releaseVersion(entry.Head.Md5, entry.Head.Version)
 			continue
 		}
 		node := CacheNode(entry.Head)
@@ -151,7 +179,7 @@ func (CC *CacheContainer) WriteToDisk() {
 // 先写唯一临时文件再原子 Rename，防止原地 O_TRUNC 与并发冷读 ReadCache 产生半截 gob 竞态。
 func writeEntryToDisk(entry CacheEntry) error {
 	savePath := entry.Head.Path
-	if err := os.MkdirAll(savePath, 0o755); err != nil {
+	if err := os.MkdirAll(savePath, 0o750); err != nil {
 		return err
 	}
 	realPath := filepath.Join(savePath, entry.Head.Md5)
@@ -160,6 +188,9 @@ func writeEntryToDisk(entry CacheEntry) error {
 		return err
 	}
 	tmpPath := tmpFile.Name()
+	if runtime.GOOS != "windows" {
+		_ = tmpFile.Chmod(0o640)
+	}
 	encErr := gob.NewEncoder(tmpFile).Encode(entry)
 	closeErr := tmpFile.Close()
 	if encErr != nil {
@@ -217,7 +248,7 @@ func (CC *CacheContainer) EnsureDirs() {
 		if zone.Path == "" {
 			continue
 		}
-		if err := os.MkdirAll(zone.Path, 0o755); err != nil {
+		if err := os.MkdirAll(zone.Path, 0o750); err != nil {
 			logging.PrintWarn("proxy cache create directory failed: ", err)
 		}
 	}
@@ -248,22 +279,25 @@ func (CC *CacheContainer) LoadCache() {
 			// 已过期条目不得进索引：Touch 的读即续期会在首次命中时
 			// 把它刷新成"永不过期"，陈旧内容将被无限回放。顺手删掉
 			// 磁盘文件，避免它每次重启都被重新扫出来。
-			if head.Expire <= now {
-				RemoveFromDisk(CacheNode(head))
+			node := CacheNode(head)
+			if node.hardExpire() <= now {
+				RemoveFromDisk(node)
 				continue
 			}
-			node := CacheNode(head)
 			CC.Index.Set(&node)
 			CC.admitWithPrevZone(node.Md5, zone.Path, size, 0)
 		}
 	}
 }
 
-// WriteCache 写入一条缓存。
-//
-// key 为请求 MD5，expire 为有效秒数，maxSize 为 0 表示不限制容量。
-// 容量上限是软上限：超限时丢弃本次写入，空间由过期清理回收，不做淘汰扫描。
+// WriteCache 写入一条缓存（无 RFC 5861 陈旧窗口）。
 func (CC *CacheContainer) WriteCache(key string, expire, maxSize int, path string, entry CacheEntry) {
+	CC.WriteCacheWithStale(key, expire, 0, 0, maxSize, path, entry)
+}
+
+// WriteCacheWithStale 写入一条支持 RFC 5861 stale-while-revalidate / stale-if-error 窗口的缓存。
+// key 为请求 SHA-256 哈希，expire/swr/sie 均为秒数，maxSize 为 0 表示不限制容量。
+func (CC *CacheContainer) WriteCacheWithStale(key string, expire, swr, sie, maxSize int, path string, entry CacheEntry) {
 	if key == "" || expire <= 0 || path == "" {
 		return
 	}
@@ -271,18 +305,29 @@ func (CC *CacheContainer) WriteCache(key string, expire, maxSize int, path strin
 		return
 	}
 
-	admitted, prevSize, hadPrev, evicted := CC.admitWithPrevZone(key, path, len(entry.Data), maxSize)
+	admitted, ver, prevSize, hadPrev, evicted := CC.admitWithPrevZone(key, path, len(entry.Data), maxSize)
 	CC.evictDiskEntries(evicted)
 	if !admitted {
 		return
 	}
 
 	now := int(time.Now().Unix())
+	exp := now + expire
+	var swrUntil, sieUntil int
+	if swr > 0 {
+		swrUntil = exp + swr
+	}
+	if sie > 0 {
+		sieUntil = exp + sie
+	}
 	node := CacheNode{
-		Expire: now + expire,
-		Valid:  expire,
-		Md5:    key,
-		// 按 md5 尾部两位做目录分片，避免单目录文件过多。
+		Expire:               exp,
+		Valid:                expire,
+		StaleWhileRevalidate: swrUntil,
+		StaleIfError:         sieUntil,
+		Md5:                  key,
+		Version:              ver,
+		// 按哈希尾部三位做二级目录分片，避免单目录文件过多。
 		Path: filepath.Join(path, key[len(key)-1:], key[len(key)-3:len(key)-1]),
 	}
 	entry.Head = CacheHead(node)
@@ -291,27 +336,38 @@ func (CC *CacheContainer) WriteCache(key string, expire, maxSize int, path strin
 	select {
 	case CacheChan <- entry:
 	default:
-		// 队列满时回滚容量记账：若此前已有旧条目在索引中，恢复其旧大小而非整键删除。
-		CC.rollbackAdmit(key, prevSize, hadPrev)
+		// 队列满时按版本号回滚容量记账：若并发写入已推进版本号则不回滚，避免记账漂移（CACHE-006）。
+		CC.rollbackAdmit(key, ver, prevSize, hadPrev)
 		logging.PrintWarn("proxy cache queue full, dropped entry ", key)
 	}
 }
 
-// ReadCache 按写入时确定的绝对过期时间读取一条缓存，读不续期。
+// ReadCache 按写入时确定的绝对过期时间读取一条新鲜缓存，读不续期。
 // 热层命中直接返回内存副本，未命中才读盘；索引与磁盘不一致或
 // 遇到旧格式条目时按未命中处理，并清理索引与热层。
 func (CC *CacheContainer) ReadCache(key string) (*CacheEntry, bool) {
-	node, ok := CC.Index.Get(key)
-	if !ok {
+	entry, status := CC.ReadCacheWithStale(key)
+	if status != CacheFresh {
+		return nil, false
+	}
+	return entry, true
+}
+
+// ReadCacheWithStale 读取缓存并返回新鲜度状态（Fresh / StaleRevalidate / StaleError / Miss）。
+func (CC *CacheContainer) ReadCacheWithStale(key string) (*CacheEntry, CacheStatus) {
+	node, status := CC.Index.GetWithStale(key)
+	if status == CacheMiss {
 		CC.misses.Add(1)
 		CC.hotRemove(key)
-		return nil, false
+		return nil, CacheMiss
 	}
 
 	if entry := CC.hotGet(key); entry != nil {
-		CC.hits.Add(1)
-		CC.touchLRU(key)
-		return entry, true
+		if status == CacheFresh || status == CacheStaleRevalidate {
+			CC.hits.Add(1)
+			CC.touchLRU(key)
+		}
+		return entry, status
 	}
 
 	entry, err := readEntry(filepath.Join(node.Path, key))
@@ -319,18 +375,20 @@ func (CC *CacheContainer) ReadCache(key string) (*CacheEntry, bool) {
 		CC.misses.Add(1)
 		logging.PrintWarn("proxy cache read failed: ", err)
 		CC.unindex(key)
-		return nil, false
+		return nil, CacheMiss
 	}
 	if entry.FirstLine == "" {
 		// 旧格式条目：没有状态行与头部，无法回放。
 		CC.misses.Add(1)
 		CC.unindex(key)
-		return nil, false
+		return nil, CacheMiss
 	}
-	CC.hits.Add(1)
-	CC.touchLRU(key)
+	if status == CacheFresh || status == CacheStaleRevalidate {
+		CC.hits.Add(1)
+		CC.touchLRU(key)
+	}
 	CC.hotPut(key, entry)
-	return entry, true
+	return entry, status
 }
 
 // ExpireCache 清理已过期条目：先在索引里摘除，再删除磁盘文件并释放
@@ -486,11 +544,15 @@ func (CC *CacheContainer) evictDiskEntries(keys []string) {
 }
 
 // admitWithPrevZone 按缓存区独立做容量记账；超过 maxSize 时从该区 LRU 尾部主动淘汰旧条目（CACHE-005）。
-// 锁内只做纯内存摘除与记账，返回的 evicted 键由调用方在锁外执行磁盘删除。
-func (CC *CacheContainer) admitWithPrevZone(key, zone string, size, maxSize int) (bool, int, bool, []string) {
+// 锁内只做纯内存摘除与记账，返回的 evicted 键由调用方在锁外执行磁盘删除；
+// 每次准入递增该键的写入版本号，避免同键并发写入时旧写入回滚错配（CACHE-006）。
+func (CC *CacheContainer) admitWithPrevZone(key, zone string, size, maxSize int) (bool, uint64, int, bool, []string) {
 	CC.mu.Lock()
 	defer CC.mu.Unlock()
 
+	if CC.versions == nil {
+		CC.versions = make(map[string]uint64)
+	}
 	if CC.zones == nil {
 		CC.zones = make(map[string]string)
 	}
@@ -508,7 +570,7 @@ func (CC *CacheContainer) admitWithPrevZone(key, zone string, size, maxSize int)
 			CC.warned = true
 			logging.PrintWarn("proxy cache entry larger than max_size, skipped")
 		}
-		return false, 0, false, nil
+		return false, 0, 0, false, nil
 	}
 
 	previous, hadPrev := CC.sizes[key]
@@ -568,7 +630,7 @@ func (CC *CacheContainer) admitWithPrevZone(key, zone string, size, maxSize int)
 				CC.warned = true
 				logging.PrintWarn("proxy cache reached max_size, new entries are not cached until space is reclaimed")
 			}
-			return false, 0, false, evicted
+			return false, 0, 0, false, evicted
 		}
 	}
 
@@ -579,6 +641,8 @@ func (CC *CacheContainer) admitWithPrevZone(key, zone string, size, maxSize int)
 			CC.zoneTotals[prevZone] -= previous
 		}
 	}
+	ver := CC.versions[key] + 1
+	CC.versions[key] = ver
 	CC.sizes[key] = size
 	CC.zones[key] = zone
 	if zone != "" {
@@ -592,12 +656,16 @@ func (CC *CacheContainer) admitWithPrevZone(key, zone string, size, maxSize int)
 		CC.zoneLRU[zone] = l
 	}
 	CC.lruElem[key] = l.PushFront(key)
-	return true, previous, hadPrev, evicted
+	return true, ver, previous, hadPrev, evicted
 }
 
-func (CC *CacheContainer) rollbackAdmit(key string, prevSize int, hadPrev bool) {
+func (CC *CacheContainer) rollbackAdmit(key string, ver uint64, prevSize int, hadPrev bool) {
 	CC.mu.Lock()
 	defer CC.mu.Unlock()
+	if CC.versions[key] != ver {
+		// 并发更新已推进版本号，丢弃旧回滚以免破坏新条目的容量记账。
+		return
+	}
 	if cur, ok := CC.sizes[key]; ok {
 		z := CC.zones[key]
 		CC.totalSize -= cur
@@ -618,10 +686,24 @@ func (CC *CacheContainer) rollbackAdmit(key string, prevSize int, hadPrev bool) 
 	}
 }
 
+// releaseVersion 仅在当前版本号匹配时归还容量，防止异步写盘失败的旧任务误释放新条目的容量。
+func (CC *CacheContainer) releaseVersion(key string, ver uint64) {
+	CC.mu.Lock()
+	defer CC.mu.Unlock()
+	if ver != 0 && CC.versions[key] != ver {
+		return
+	}
+	CC.releaseLocked(key)
+}
+
 // release 归还某个键占用的容量。
 func (CC *CacheContainer) release(key string) {
 	CC.mu.Lock()
 	defer CC.mu.Unlock()
+	CC.releaseLocked(key)
+}
+
+func (CC *CacheContainer) releaseLocked(key string) {
 	if size, ok := CC.sizes[key]; ok {
 		CC.removeLRULocked(key)
 		CC.totalSize -= size

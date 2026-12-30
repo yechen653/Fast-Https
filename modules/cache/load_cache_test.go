@@ -62,17 +62,17 @@ func TestLoadCacheRecoversIndexFromDisk(t *testing.T) {
 	dir := t.TempDir()
 	now := int(time.Now().Unix())
 
-	validKey := GetMd5("load-valid")
+	validKey := HashKey("load-valid")
 	writeDiskEntry(t, dir, validKey, now+3600, false)
 
-	legacyKey := GetMd5("load-legacy")
+	legacyKey := HashKey("load-legacy")
 	writeDiskEntry(t, dir, legacyKey, now+3600, true)
 
 	if err := os.WriteFile(filepath.Join(dir, "corrupt-entry"), []byte("this is not gob"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	expiredKey := GetMd5("load-expired")
+	expiredKey := HashKey("load-expired")
 	writeDiskEntry(t, dir, expiredKey, now-10, false)
 	expiredFile := filepath.Join(shardPath(dir, expiredKey), expiredKey)
 

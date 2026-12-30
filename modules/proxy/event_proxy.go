@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"fast-https/infra/logging"
+	"fast-https/modules/cache"
 	"fast-https/runtime/dynlog"
 	"fast-https/runtime/listener"
 	"fast-https/runtime/request"
@@ -537,16 +538,24 @@ func (p *Proxy) getDataFromServer(ev *core.Event, req_data []byte) (int, error) 
 	return status, nil
 }
 
-func (p *Proxy) proxyNeedCache(cfg *listener.ListenCfg, pc *ProxyCache, req_data []byte, ev *core.Event) {
+func (p *Proxy) proxyNeedCache(cfg *listener.ListenCfg, pc *ProxyCache, req_data []byte, ev *core.Event, staleEntry *cache.CacheEntry) {
 	status, err := p.getDataFromServer(ev, req_data)
 	if err != nil {
 		// 上游连接状态未知，一律关闭不回收
 		p.Close()
+		if staleEntry != nil && pc != nil {
+			serveStaleFallback(cfg, pc, ev, staleEntry)
+			return
+		}
 		ev.RR.Res = proxyErrorResponse(err)
 		ev.WriteResponseClose(nil)
 		return
 	}
 	releaseProxy(p)
+	if staleEntry != nil && pc != nil && isStaleIfErrorStatus(status) {
+		serveStaleFallback(cfg, pc, ev, staleEntry)
+		return
+	}
 	// 缓存先存未压缩正文：后续命中要按各自请求的 Accept-Encoding 重新协商。
 	pc.Store(ev, status)
 	compressResponse(cfg, ev)
@@ -658,17 +667,28 @@ func ProxyEvent(cfg *listener.ListenCfg, ev *core.Event) {
 	// 启用缓存时先查本地缓存，命中即直接回放，避免无意义建连或在全上游故障时无法服务有效缓存。
 	// 升级请求（如 WebSocket）禁止走代理缓存。
 	var pc *ProxyCache
+	var staleEntry *cache.CacheEntry
 	if cfg.ProxyCache != "" && ev.Upgrade == "" {
 		zone, _ := config.Current().CacheZoneByName(cfg.ProxyCache)
 		pc = NewProxyCache(zone)
-		if status, ok := pc.Serve(ev); ok {
+		status, state, entry := pc.ServeWithStale(ev)
+		switch state {
+		case cache.CacheFresh:
 			compressResponse(cfg, ev)
 			logProxyAccess(ev, status, len(ev.RR.Res.Body))
 			writeProxyResponse(ev)
 			return
+		case cache.CacheStaleRevalidate:
+			triggerBackgroundRevalidate(cfg, pc, ev, pc.CacheKey(ev))
+			compressResponse(cfg, ev)
+			logProxyAccess(ev, status, len(ev.RR.Res.Body))
+			writeProxyResponse(ev)
+			return
+		case cache.CacheStaleError:
+			staleEntry = entry
 		}
 		if key, ok := pc.canCoalesce(ev); ok {
-			if fetchCoalesced(cfg, pc, ev, key) {
+			if fetchCoalesced(cfg, pc, ev, key, staleEntry) {
 				return
 			}
 		}
@@ -691,7 +711,7 @@ func ProxyEvent(cfg *listener.ListenCfg, ev *core.Event) {
 		}
 		req := peerRequest(&one, ev)
 		if proxy.ProxyNeedCache && pc != nil && ev.Upgrade == "" {
-			proxy.proxyNeedCache(&one, pc, req, ev)
+			proxy.proxyNeedCache(&one, pc, req, ev, staleEntry)
 			doneInflight()
 			return
 		}
@@ -702,6 +722,10 @@ func ProxyEvent(cfg *listener.ListenCfg, ev *core.Event) {
 			return
 		}
 		recordPeerFailure(addr, cfg.ProxyUpstream)
+	}
+	if staleEntry != nil && pc != nil {
+		serveStaleFallback(cfg, pc, ev, staleEntry)
+		return
 	}
 	ev.RR.Res = DialFailureResponse(cfg)
 	ev.WriteResponseClose(nil)

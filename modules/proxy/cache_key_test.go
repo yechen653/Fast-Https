@@ -42,12 +42,12 @@ func TestCacheKeyIncludesZoneHostAndURI(t *testing.T) {
 	ev := newCacheKeyEvent(t, "example.com", "/a/b?x=1")
 
 	got := pc.CacheKey(ev)
-	want := cache.GetMd5("edge|example.com/a/b?x=1")
+	want := cache.HashKey("edge|example.com/a/b?x=1")
 	if got != want {
-		t.Fatalf("CacheKey() = %q, want md5(%q) = %q", got, "edge|example.com/a/b?x=1", want)
+		t.Fatalf("CacheKey() = %q, want sha256(%q) = %q", got, "edge|example.com/a/b?x=1", want)
 	}
-	if len(got) != 32 {
-		t.Errorf("cache key %q should be a 32 char md5 hex string", got)
+	if len(got) != 64 {
+		t.Errorf("cache key %q should be a 64 char sha256 hex string", got)
 	}
 }
 

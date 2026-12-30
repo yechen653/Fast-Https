@@ -66,7 +66,7 @@ func TestProxyCompressEndToEnd(t *testing.T) {
 		if headers["content-encoding"] != "gzip" {
 			t.Fatalf("首次响应应 gzip，实得 %q", headers["content-encoding"])
 		}
-		waitCacheEntry(t, cache.GetMd5("e2e|api.example/cached"))
+		waitCacheEntry(t, cache.HashKey("e2e|api.example/cached"))
 
 		// 命中缓存、客户端不接受压缩：返回原文，不带 Content-Encoding。
 		_, headers, body = doProxyRequest(t, cfg, "/cached", "")

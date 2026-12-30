@@ -9,9 +9,9 @@ func TestCacheZoneLRUEvictionAndMetrics(t *testing.T) {
 	zone := t.TempDir()
 
 	// maxSize = 20 字节：依次写入 keyA(10B)、keyB(10B) 刚好占满。
-	okA, _, _, evA := cc.admitWithPrevZone("key_aaaa", zone, 10, 20)
+	okA, _, _, _, evA := cc.admitWithPrevZone("key_aaaa", zone, 10, 20)
 	cc.evictDiskEntries(evA)
-	okB, _, _, evB := cc.admitWithPrevZone("key_bbbb", zone, 10, 20)
+	okB, _, _, _, evB := cc.admitWithPrevZone("key_bbbb", zone, 10, 20)
 	cc.evictDiskEntries(evB)
 	if !okA || !okB {
 		t.Fatalf("expected keyA and keyB admitted, got okA=%v okB=%v", okA, okB)
@@ -23,7 +23,7 @@ func TestCacheZoneLRUEvictionAndMetrics(t *testing.T) {
 	cc.touchLRU("key_aaaa")
 
 	// 写入 keyC(10B)：必须主动淘汰 keyB，保留 keyA 并允许 keyC 进入。
-	okC, _, _, evC := cc.admitWithPrevZone("key_cccc", zone, 10, 20)
+	okC, _, _, _, evC := cc.admitWithPrevZone("key_cccc", zone, 10, 20)
 	cc.evictDiskEntries(evC)
 	if !okC {
 		t.Fatal("expected keyC to be admitted via LRU eviction")
@@ -39,7 +39,7 @@ func TestCacheZoneLRUEvictionAndMetrics(t *testing.T) {
 	}
 
 	// 单条超过 maxSize（25B > 20B）直接拒绝，不清空缓存区。
-	okHuge, _, _, evHuge := cc.admitWithPrevZone("key_huge", zone, 25, 20)
+	okHuge, _, _, _, evHuge := cc.admitWithPrevZone("key_huge", zone, 25, 20)
 	if okHuge || len(evHuge) != 0 {
 		t.Fatalf("entry larger than maxSize must be rejected without evicting, ok=%v ev=%v", okHuge, evHuge)
 	}

@@ -84,7 +84,7 @@ func TestCacheSingleflightCoalescesConcurrentMisses(t *testing.T) {
 				sampleKey = key
 			}
 			start.Wait()
-			if !fetchCoalesced(cfg, pc, ev, key) {
+			if !fetchCoalesced(cfg, pc, ev, key, nil) {
 				errs <- "expected fetchCoalesced=true"
 				return
 			}
@@ -167,7 +167,7 @@ func TestCacheSingleflightDoesNotSharePrivateResponses(t *testing.T) {
 			ev := makeEv()
 			key, _ := pc.canCoalesce(ev)
 			start.Wait()
-			if fetchCoalesced(cfg, pc, ev, key) {
+			if fetchCoalesced(cfg, pc, ev, key, nil) {
 				handledCount.Add(1)
 			}
 		}()
