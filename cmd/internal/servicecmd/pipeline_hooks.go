@@ -9,6 +9,7 @@ import (
 	"fast-https/modules/auth"
 	"fast-https/modules/certmanager"
 	devmod "fast-https/modules/dev_mod"
+	"fast-https/modules/proxy"
 	"fast-https/modules/rewrite"
 	"fast-https/modules/safe"
 	"fast-https/modules/static"
@@ -22,8 +23,21 @@ func PipelineConnAllow() pipeline.ConnAllowFunc {
 	return safe.AllowConn
 }
 
-// DefaultPipelineContentHandlers 返回已在组合根装配好的原生 Phase 7 终结处理器表（Phase 2B：local/rewrite/devmod）。
+// DefaultPipelineContentHandlers 返回已在组合根装配好的原生 Phase 7 终结处理器表（local/rewrite/devmod/proxy）。
 func DefaultPipelineContentHandlers() map[uint16]pipeline.ContentHandler {
+	proxyHandler := func(cfg *listener.ListenCfg, st *pipeline.RequestState, w http.ResponseWriter, r *http.Request) {
+		clientIP := ""
+		var matchLoc []int
+		if st != nil {
+			clientIP = st.ClientIP
+			matchLoc = st.PathMatchLoc
+		}
+		lookup, hit := proxy.ServeHTTP(cfg, clientIP, matchLoc, w, r)
+		if st != nil {
+			st.CacheLookup = lookup
+			st.CacheHit = hit
+		}
+	}
 	return map[uint16]pipeline.ContentHandler{
 		config.LOCAL: func(cfg *listener.ListenCfg, st *pipeline.RequestState, w http.ResponseWriter, r *http.Request) {
 			clientIP := ""
@@ -38,6 +52,8 @@ func DefaultPipelineContentHandlers() map[uint16]pipeline.ContentHandler {
 		config.DEVMOD: func(cfg *listener.ListenCfg, _ *pipeline.RequestState, w http.ResponseWriter, r *http.Request) {
 			devmod.ServeHTTP(cfg, w, r)
 		},
+		config.PROXY_HTTP:  proxyHandler,
+		config.PROXY_HTTPS: proxyHandler,
 	}
 }
 

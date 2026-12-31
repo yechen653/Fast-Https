@@ -115,6 +115,16 @@ func trackPeerInflight(addr string) func() {
 // orderPeers 结合 activePeers（保留 drain/undrain 语义）、被动熔断与负载均衡策略，
 // 返回本次请求应尝试的上游顺序；若被选中的半开探测节点未实际尝试，由调用方通过 releaseUnused 释放探测位。
 func orderPeers(cfg *listener.ListenCfg, ev *core.Event, peers []string) (ordered []string, probes map[string]bool) {
+	clientIP := ""
+	if ev != nil && ev.Conn != nil && ev.Conn.RemoteAddr() != nil {
+		clientIP = ev.Conn.RemoteAddr().String()
+	}
+	return orderPeersForClient(cfg, clientIP, peers)
+}
+
+// orderPeersForClient 是不依赖 *core.Event 的通用上游选路与熔断过滤入口，
+// 供旧引擎与标准库 net/http 管线共享同一套负载均衡和半开熔断状态。
+func orderPeersForClient(cfg *listener.ListenCfg, clientIP string, peers []string) (ordered []string, probes map[string]bool) {
 	if len(peers) < 2 {
 		return peers, nil
 	}
@@ -155,7 +165,7 @@ func orderPeers(cfg *listener.ListenCfg, ev *core.Event, peers []string) (ordere
 	case "least_conn":
 		return orderLeastConn(eligible), probes
 	case "ip_hash":
-		return orderIPHash(ev, eligible), probes
+		return orderIPHashForIP(clientIP, eligible), probes
 	default:
 		return rotatePeers(eligible), probes
 	}
@@ -228,19 +238,14 @@ func orderLeastConn(peers []string) []string {
 	return rotateFrom(peers, bestIdx)
 }
 
-// orderIPHash 按客户端 IP 的 FNV-1a 哈希选择固定上游节点，保持会话粘性。
-func orderIPHash(ev *core.Event, peers []string) []string {
+// orderIPHashForIP 按客户端 IP 的 FNV-1a 哈希选择固定上游节点，保持会话粘性。
+func orderIPHashForIP(rawIP string, peers []string) []string {
 	if len(peers) < 2 {
 		return peers
 	}
-	clientIP := ""
-	if ev != nil && ev.Conn != nil && ev.Conn.RemoteAddr() != nil {
-		raw := ev.Conn.RemoteAddr().String()
-		if h, _, err := net.SplitHostPort(raw); err == nil {
-			clientIP = h
-		} else {
-			clientIP = raw
-		}
+	clientIP := rawIP
+	if h, _, err := net.SplitHostPort(rawIP); err == nil {
+		clientIP = h
 	}
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(clientIP))
