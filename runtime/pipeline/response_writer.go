@@ -7,6 +7,8 @@ import (
 	"net"
 	"net/http"
 	"sync"
+
+	"fast-https/runtime/response"
 )
 
 // StatusWriter 包装标准库 http.ResponseWriter，用于单一出口统一统计状态码与响应字节数。
@@ -51,11 +53,13 @@ func (sw *StatusWriter) Header() http.Header {
 	return sw.w.Header()
 }
 
-// WriteHeader 记录最终状态码并转发到底层 ResponseWriter（重复调用忽略）。
+// WriteHeader 记录最终状态码，并在响应头冻结前统一补齐 security.headers 安全响应头，
+// 然后转发到底层 ResponseWriter（重复调用忽略）。
 func (sw *StatusWriter) WriteHeader(code int) {
 	if sw.wroteHeader {
 		return
 	}
+	response.ApplySecurityHeadersToHTTP(sw.w.Header())
 	sw.status = code
 	sw.wroteHeader = true
 	sw.w.WriteHeader(code)

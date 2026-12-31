@@ -35,7 +35,10 @@ var defaultLogFormat = []string{"ip_port", "time", "type", "method", "path", "ho
 
 // logFields 是请求路径读取的字段函数表，atomic 整体替换：
 // reload 重建时请求协程要么读到完整的旧表、要么读到完整的新表。
-var logFields atomic.Pointer[[]fieldFunc]
+var (
+	logFields     atomic.Pointer[[]fieldFunc]
+	logFormatList atomic.Pointer[[]string]
+)
 
 // fieldFuncs 是配置名到字段写入函数的映射，替代逐项 switch。
 var fieldFuncs = map[string]fieldFunc{
@@ -58,6 +61,7 @@ func LogRegister() {
 		format = defaultLogFormat
 	}
 	fields := make([]fieldFunc, 0, len(format))
+	names := make([]string, 0, len(format))
 	seen := make(map[string]struct{}, len(format))
 	for _, name := range format {
 		if _, dup := seen[name]; dup {
@@ -66,9 +70,56 @@ func LogRegister() {
 		if fn, ok := fieldFuncs[name]; ok {
 			seen[name] = struct{}{}
 			fields = append(fields, fn)
+			names = append(names, name)
 		}
 	}
 	logFields.Store(&fields)
+	logFormatList.Store(&names)
+}
+
+// HTTPRecord 是标准库 net/http 管线写访问日志时的轻量字段集合（不依赖 *core.Event）。
+type HTTPRecord struct {
+	RemoteAddr string
+	Type       uint16
+	Method     string
+	Path       string
+	Host       string
+	Status     int
+	Size       int64
+	UserAgent  string
+}
+
+// LogHTTP 按与 Log 相同的 http.log_format 配置字段序写出访问日志。
+func LogHTTP(rec HTTPRecord) {
+	names := logFormatList.Load()
+	if names == nil {
+		LogRegister()
+		names = logFormatList.Load()
+	}
+	event := logging.AccessEvent()
+	for _, name := range *names {
+		switch name {
+		case "ip_port":
+			event.Str(logging.FieldRemoteAddr, rec.RemoteAddr)
+		case "time":
+			// 时间戳由 zerolog 统一写入
+		case "type":
+			event.Str(logging.FieldType, pathTypeName(rec.Type))
+		case "method":
+			event.Str(logging.FieldMethod, rec.Method)
+		case "path":
+			event.Str(logging.FieldPath, rec.Path)
+		case "host":
+			event.Str(logging.FieldHost, rec.Host)
+		case "status":
+			event.Int(logging.FieldStatus, rec.Status)
+		case "size":
+			event.Int64(logging.FieldSize, rec.Size)
+		case "user_agent":
+			event.Str(logging.FieldUserAgent, rec.UserAgent)
+		}
+	}
+	event.Send()
 }
 
 // Log 写出这条访问日志。

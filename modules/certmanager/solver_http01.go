@@ -6,6 +6,7 @@ import (
 	"fast-https/core"
 	"fast-https/infra/logging"
 	"fast-https/runtime/response"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -88,6 +89,33 @@ func (s *http01Solver) handle(ev *core.Event) bool {
 	res.SetHeader("Content-Length", strconv.Itoa(len(keyAuth)))
 	res.SetBody([]byte(keyAuth))
 	ev.WriteResponseClose(nil)
+	logging.ConsoleLog.Debug().Msgf("acme: answered http-01 challenge for %s", token)
+	return true
+}
+
+// handleHTTP 是标准库 net/http 管线的 Phase 3（ACME）挑战应答入口。
+// token 不在内存表时返回 false，避免劫持用户自行托管的 webroot 路径。
+func (s *http01Solver) handleHTTP(w http.ResponseWriter, r *http.Request) bool {
+	if r == nil || r.URL == nil {
+		return false
+	}
+	path := r.URL.Path
+	if !strings.HasPrefix(path, http01ChallengePrefix) {
+		return false
+	}
+	token := path[len(http01ChallengePrefix):]
+	if token == "" || strings.Contains(token, "/") {
+		return false
+	}
+	keyAuth, ok := s.lookup(token)
+	if !ok {
+		return false
+	}
+	w.Header().Set("Server", "Fast-Https")
+	w.Header().Set("Content-Type", "text/plain")
+	w.Header().Set("Content-Length", strconv.Itoa(len(keyAuth)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(keyAuth))
 	logging.ConsoleLog.Debug().Msgf("acme: answered http-01 challenge for %s", token)
 	return true
 }

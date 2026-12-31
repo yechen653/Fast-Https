@@ -2,6 +2,7 @@ package response
 
 import (
 	"fast-https/config"
+	"net/http"
 	"strconv"
 	"strings"
 )
@@ -31,6 +32,32 @@ func setIfEmpty(res *Response, key, value string) {
 		return
 	}
 	res.SetHeader(key, value)
+}
+
+// ApplySecurityHeadersToHTTP 在标准库 http.Header 上按同一套 security.headers 策略补齐安全头。
+// 必须在底层 ResponseWriter.WriteHeader 之前调用；幂等，不覆盖业务模块已显式设置的同名头。
+func ApplySecurityHeadersToHTTP(h http.Header) {
+	if h == nil {
+		return
+	}
+	sec := config.Current().Security
+	if sec.NoSniffEnabled() && h.Get("X-Content-Type-Options") == "" {
+		h.Set("X-Content-Type-Options", "nosniff")
+	}
+	if sec == nil {
+		return
+	}
+	setHTTPHeaderIfEmpty(h, "Strict-Transport-Security", sec.Headers.HSTS)
+	setHTTPHeaderIfEmpty(h, "X-Frame-Options", sec.Headers.FrameOptions)
+	setHTTPHeaderIfEmpty(h, "Referrer-Policy", sec.Headers.ReferrerPolicy)
+	setHTTPHeaderIfEmpty(h, "Content-Security-Policy", sec.Headers.CSP)
+}
+
+func setHTTPHeaderIfEmpty(h http.Header, key, value string) {
+	if value == "" || h.Get(key) != "" {
+		return
+	}
+	h.Set(key, value)
 }
 
 // DefaultMethodNotAllowed 返回 405，并带上 location 允许的方法列表。

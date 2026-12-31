@@ -2,7 +2,10 @@
 package appfirewall
 
 import (
+	"bytes"
 	"fmt"
+	"io"
+	"net/http"
 	"sort"
 	"strings"
 	"sync"
@@ -368,8 +371,114 @@ func Allowed(cfg *listener.ListenCfg, ev *core.Event) bool {
 	return false
 }
 
+// AllowedHTTP 是标准库 net/http 管线的 Phase 6b（ACCESS）WAF 检测入口：
+//   - 复用 acquireCurrent()/release() 引用计数保护，避免 reload/shutdown 期间关闭在途引擎；
+//   - 直接消费原生 *http.Request，省去从 core.Event 反向构造请求的分配开销；
+//   - 保留全部审计日志字段、document_rechecked 复检与 enforce/monitor 模式语义。
+//
+// 返回 false 表示 enforce 模式拦截并已写出 403 响应。
+func AllowedHTTP(cfg *listener.ListenCfg, r *http.Request, clientIP string, w http.ResponseWriter) bool {
+	if r == nil {
+		return true
+	}
+	st := acquireCurrent()
+	if st == nil {
+		return true
+	}
+	defer st.release()
+
+	eng := st.engineFor(cfg)
+	if eng == nil {
+		return true
+	}
+
+	wafStats.inspected.Add(1)
+
+	// 浅拷贝请求以注入已剥离的真实客户端 IP，并在必要时保留一份 body 供下游与复检读取。
+	reqCopy := *r
+	if clientIP != "" {
+		reqCopy.RemoteAddr = clientIP
+	}
+	var bodyBytes []byte
+	if r.Body != nil && r.Body != http.NoBody {
+		maxInspect := int64(config.Current().Limit.MaxBodySize)
+		if maxInspect <= 0 {
+			maxInspect = int64(config.DEFAULT_MAX_BODY_SIZE)
+		}
+		if raw, err := io.ReadAll(io.LimitReader(r.Body, maxInspect)); err == nil {
+			bodyBytes = raw
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+			reqCopy.Body = io.NopCloser(bytes.NewReader(raw))
+		}
+	}
+
+	result := eng.Check(&reqCopy)
+	detectors := uniqueDetectors(result.Findings)
+	if len(detectors) > 0 {
+		recordDetectorHits(detectors)
+	}
+
+	reqPath := r.URL.RequestURI()
+	if reqPath == "" {
+		reqPath = r.URL.Path
+	}
+
+	if result.TotalScore == 140 && cleanDocument(eng, &reqCopy, bodyBytes, result) {
+		result.Action = "document_rechecked"
+		if st.mode == guardianwaf.ModeMonitor {
+			wafStats.monitored.Add(1)
+			logWAFEventFields(clientIP, r.Proto, r.Method, reqPath, st.mode, "waf_monitor", false, result, detectors)
+		} else {
+			wafStats.logged.Add(1)
+			logWAFEventFields(clientIP, r.Proto, r.Method, reqPath, st.mode, "waf_log", false, result, detectors)
+		}
+		return true
+	}
+
+	if st.mode == guardianwaf.ModeMonitor {
+		if result.Logged || result.Blocked || (len(detectors) > 0 && result.TotalScore >= st.logThreshold) {
+			wafStats.monitored.Add(1)
+			logWAFEventFields(clientIP, r.Proto, r.Method, reqPath, st.mode, "waf_monitor", false, result, detectors)
+		} else {
+			wafStats.passed.Add(1)
+		}
+		return true
+	}
+
+	if !result.Blocked {
+		if result.Logged && len(detectors) > 0 {
+			wafStats.logged.Add(1)
+			logWAFEventFields(clientIP, r.Proto, r.Method, reqPath, st.mode, "waf_log", false, result, detectors)
+		} else {
+			wafStats.passed.Add(1)
+		}
+		return true
+	}
+
+	wafStats.blocked.Add(1)
+	logWAFEventFields(clientIP, r.Proto, r.Method, reqPath, st.mode, "waf_block", true, result, detectors)
+
+	res := response.DefaultForbidden()
+	if w != nil {
+		for k, v := range res.Headers {
+			if k == "Content-Length" || k == "Date" {
+				continue
+			}
+			w.Header().Set(k, v)
+		}
+		w.WriteHeader(http.StatusForbidden)
+		if len(res.Body) > 0 {
+			_, _ = w.Write(res.Body)
+		}
+	}
+	return false
+}
+
 func logWAFEvent(ev *core.Event, mode, eventType string, blocked bool, result guardianwaf.Result, detectors []string) {
-	ip := clientIP(ev)
+	logWAFEventFields(clientIP(ev), reqProto(ev), ev.RR.Req.Method, ev.RR.Req.Path, mode, eventType, blocked, result, detectors)
+}
+
+func logWAFEventFields(ip, proto, method, reqPath, mode, eventType string, blocked bool, result guardianwaf.Result, detectors []string) {
 	key := fmt.Sprintf("%s|%s", ip, eventType)
 	emit, prevSuppressed := logLimiter.allow(key)
 	if !emit {
@@ -390,9 +499,9 @@ func logWAFEvent(ev *core.Event, mode, eventType string, blocked bool, result gu
 		Str(logging.FieldRejectReason, "waf").
 		Str(logging.FieldRule, "waf").
 		Str("event_type", eventType).
-		Str("proto", reqProto(ev)).
-		Str(logging.FieldMethod, ev.RR.Req.Method).
-		Str(logging.FieldPath, sanitizeLogPath(ev.RR.Req.Path)).
+		Str("proto", proto).
+		Str(logging.FieldMethod, method).
+		Str(logging.FieldPath, sanitizeLogPath(reqPath)).
 		Str("detectors", detSummary).
 		Int("score", result.TotalScore).
 		Str("mode", mode).

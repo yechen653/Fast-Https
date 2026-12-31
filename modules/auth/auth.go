@@ -9,6 +9,7 @@ import (
 	"fast-https/infra/logging"
 	"fast-https/runtime/listener"
 	"fast-https/runtime/response"
+	"net/http"
 	"strings"
 
 	"golang.org/x/crypto/bcrypt"
@@ -128,4 +129,31 @@ func realmOf(cfg *listener.ListenCfg) string {
 
 func AuthExists(cfg *listener.ListenCfg) bool {
 	return cfg.Auth.AuthType != ""
+}
+
+// CheckHTTPRequest 是标准库 net/http 管线的 Phase 6a（ACCESS）Basic Auth 校验入口，
+// 复用与 AuthHandler 相同的 parseBasicAuth、bcrypt 与常量时间比较逻辑。
+// 返回 false 表示已写出 401 Authorization Required + WWW-Authenticate 并中止请求。
+func CheckHTTPRequest(cfg *listener.ListenCfg, r *http.Request, w http.ResponseWriter) bool {
+	if cfg == nil || !AuthExists(cfg) {
+		return true
+	}
+	if r == nil || strings.TrimSpace(cfg.Auth.User) == "" || cfg.Auth.Pswd == "" {
+		writeHTTPUnauthorized(cfg, w)
+		return false
+	}
+	username, pswd, ok := parseBasicAuth(r.Header.Get("Authorization"))
+	if !ok || !credentialsMatch(cfg, username, pswd) {
+		writeHTTPUnauthorized(cfg, w)
+		return false
+	}
+	return true
+}
+
+func writeHTTPUnauthorized(cfg *listener.ListenCfg, w http.ResponseWriter) {
+	if w == nil {
+		return
+	}
+	w.Header().Set("WWW-Authenticate", `Basic realm="`+realmOf(cfg)+`"`)
+	w.WriteHeader(http.StatusUnauthorized)
 }

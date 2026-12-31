@@ -17,6 +17,7 @@ import (
 	"fast-https/runtime/listener"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -91,6 +92,16 @@ func handleEarlyRequest(ev *core.Event) bool {
 		return false
 	}
 	return m.http.handle(ev)
+}
+
+// HandleHTTP01 供标准库 net/http 管线在 Phase 3（ACME）动态读取当前活跃管理器应答 HTTP-01 挑战。
+// 未启用 ACME 或 reload 关闭 ACME 时，activeManager 为 nil，直接返回 false。
+func HandleHTTP01(w http.ResponseWriter, r *http.Request) bool {
+	m := activeManager.Load()
+	if m == nil || m.http == nil {
+		return false
+	}
+	return m.http.handleHTTP(w, r)
 }
 
 func tlsALPNChallengeCert(hello *tls.ClientHelloInfo) (*tls.Certificate, bool) {
