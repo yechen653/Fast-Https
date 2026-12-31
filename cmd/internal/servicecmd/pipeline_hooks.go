@@ -4,17 +4,41 @@ import (
 	"net/http"
 	"time"
 
+	"fast-https/config"
 	"fast-https/modules/appfirewall"
 	"fast-https/modules/auth"
 	"fast-https/modules/certmanager"
+	devmod "fast-https/modules/dev_mod"
+	"fast-https/modules/rewrite"
 	"fast-https/modules/safe"
+	"fast-https/modules/static"
 	"fast-https/runtime/dynlog"
+	"fast-https/runtime/listener"
 	"fast-https/runtime/pipeline"
 )
 
 // PipelineConnAllow 返回供 pipeline.ConnFilterListener 使用的连接级准入钩子（Accept 前黑名单/全局限流）。
 func PipelineConnAllow() pipeline.ConnAllowFunc {
 	return safe.AllowConn
+}
+
+// DefaultPipelineContentHandlers 返回已在组合根装配好的原生 Phase 7 终结处理器表（Phase 2B：local/rewrite/devmod）。
+func DefaultPipelineContentHandlers() map[uint16]pipeline.ContentHandler {
+	return map[uint16]pipeline.ContentHandler{
+		config.LOCAL: func(cfg *listener.ListenCfg, st *pipeline.RequestState, w http.ResponseWriter, r *http.Request) {
+			clientIP := ""
+			if st != nil {
+				clientIP = st.ClientIP
+			}
+			static.ServeHTTP(cfg, clientIP, w, r)
+		},
+		config.REWRITE: func(cfg *listener.ListenCfg, _ *pipeline.RequestState, w http.ResponseWriter, r *http.Request) {
+			rewrite.ServeHTTP(cfg, w, r)
+		},
+		config.DEVMOD: func(cfg *listener.ListenCfg, _ *pipeline.RequestState, w http.ResponseWriter, r *http.Request) {
+			devmod.ServeHTTP(cfg, w, r)
+		},
+	}
 }
 
 // BuildPipelineHooks 在组合根装配标准库 net/http 固定 7 阶段管线的全部安全与观测钩子。

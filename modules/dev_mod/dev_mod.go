@@ -6,6 +6,7 @@ import (
 	"fast-https/core"
 	"fast-https/runtime/dynlog"
 	"fast-https/runtime/listener"
+	"net/http"
 )
 
 // Register installs the development handler for location type devmod.
@@ -38,4 +39,11 @@ func DevEvent(cfg *listener.ListenCfg, ev *core.Event) {
 	// path := ev.RR.Req_.Path[ev.RR.PathLocation[0]:ev.RR.PathLocation[1]]
 	// fmt.Println(path, cfg.ReWrite)
 	rewriteInfo(ev, cfg.ReWrite)
+}
+
+// ServeHTTP 是标准库 net/http 管线的 Phase 7（CONTENT）开发模式处理器。
+func ServeHTTP(_ *listener.ListenCfg, w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/plain")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte("this is dev mod"))
 }

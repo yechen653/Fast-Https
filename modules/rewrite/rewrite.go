@@ -66,3 +66,30 @@ func ReWriteFilter(cfg *listener.ListenCfg, ev *core.Event) bool {
 func ReWriteEvent(cfg *listener.ListenCfg, ev *core.Event) {
 	rewriteInfo(ev, cfg.ReWrite, cfg.ReWriteStatus)
 }
+
+// ServeHTTP 是标准库 net/http 管线的 Phase 7（CONTENT）外部重定向处理器。
+// 复用与旧引擎一致的方法感知状态码策略（未显式配置时 GET/HEAD→302，其他方法→307），
+// 访问日志与安全响应头由外层 Pipeline + StatusWriter 统一处理。
+func ServeHTTP(cfg *listener.ListenCfg, w http.ResponseWriter, r *http.Request) {
+	code := resolveHTTPStatus(cfg.ReWriteStatus, r)
+	w.Header().Set("Location", cfg.ReWrite)
+	w.Header().Set("Content-Length", "0")
+	w.WriteHeader(code)
+}
+
+func resolveHTTPStatus(configured int, r *http.Request) int {
+	switch configured {
+	case http.StatusMovedPermanently,
+		http.StatusFound,
+		http.StatusTemporaryRedirect,
+		http.StatusPermanentRedirect:
+		return configured
+	}
+	if r != nil {
+		m := strings.ToUpper(strings.TrimSpace(r.Method))
+		if m != "" && m != http.MethodGet && m != http.MethodHead {
+			return http.StatusTemporaryRedirect
+		}
+	}
+	return http.StatusFound
+}
