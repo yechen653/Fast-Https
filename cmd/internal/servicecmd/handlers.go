@@ -18,6 +18,7 @@ import (
 	"fast-https/modules/websocket"
 	"fast-https/runtime/listener"
 	"fast-https/runtime/metrics"
+	"fast-https/runtime/server"
 )
 
 // RegisterHandlers installs the production location handlers.
@@ -59,6 +60,8 @@ func RegisterServices(stopRenewEndpoint func()) {
 	// 按启动时的配置挂上 ACME 钩子。未启用时不挂任何钩子，
 	// 请求热路径保持不变。
 	certmanager.ReconcileHooks()
+	// 同时为标准库 net/http 双引擎注册安全/业务/日志钩子（默认不开启，由 FAST_HTTPS_STDLIB_PIPELINE 控制）。
+	server.RegisterPipelineEngine(PipelineConnAllow(), BuildPipelineHooks(DefaultPipelineContentHandlers()))
 	metrics.RegisterSection("upstream", func() (any, bool) {
 		return proxy.Snapshot()
 	})

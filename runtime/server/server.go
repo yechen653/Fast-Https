@@ -274,6 +274,14 @@ func (s *Server) serveConn(lis *listener.Listener, conn net.Conn, ctx context.Co
 // 处理单个端口的监听和服务。
 // reload 热更新通过 *Listener 上的配置快照到达这里，本函数不需要重启。
 func (s *Server) serveListener(lis *listener.Listener) {
+	// 纯 4 层 TCP 代理端口不进入 HTTP 协议栈；HTTP / TLS / H2 端口在双引擎开关开启且已注册钩子时走标准库管线。
+	if lis.LisType != listener.LisTypeTCP && UseStdlibPipeline() {
+		if engineCfg := pipelineEngineCfg.Load(); engineCfg != nil {
+			s.serveListenerStdlib(lis, engineCfg)
+			return
+		}
+	}
+
 	ctx := lis.Ctx
 	go func() {
 		<-ctx.Done()

@@ -43,6 +43,10 @@ func NewHTTPServer(handler http.Handler, opts ServerOptions) *http.Server {
 	baseCtx := opts.BaseContext
 	if baseCtx == nil {
 		baseCtx = context.Background()
+	} else {
+		// 必须剥离取消信号：否则停机/reload 取消监听 ctx 时，在途请求的 r.Context()
+		// 会被瞬间 cancel，导致反向代理等在途请求来不及被 srv.Shutdown 优雅排空就报 502。
+		baseCtx = context.WithoutCancel(baseCtx)
 	}
 
 	srv := &http.Server{
