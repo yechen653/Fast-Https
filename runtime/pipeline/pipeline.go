@@ -245,16 +245,39 @@ func (p *Pipeline) matchLocation(host, reqPath string) (*listener.ListenCfg, []i
 		return nil, nil
 	}
 	cfgs := p.lookupHostCfgs(host)
+	best := -1
+	bestLen := 0
+	bestAtStart := false
+	var bestRes []int
+
 	for i := range cfgs {
-		cfg := &cfgs[i]
-		if cfg.PathRe == nil {
+		if cfgs[i].PathRe == nil {
 			continue
 		}
-		if loc := cfg.PathRe.FindStringIndex(reqPath); loc != nil {
-			return cfg, loc
+		res := cfgs[i].PathRe.FindStringIndex(reqPath)
+		if res == nil {
+			continue
+		}
+		atStart := res[0] == 0
+		length := res[1] - res[0]
+		better := false
+		switch {
+		case best < 0:
+			better = true
+		case atStart != bestAtStart:
+			better = atStart
+		case length > bestLen:
+			better = true
+		}
+		if better {
+			best, bestLen, bestAtStart, bestRes = i, length, atStart, res
 		}
 	}
-	return nil, nil
+	if best < 0 {
+		return nil, nil
+	}
+	cfg := cfgs[best]
+	return &cfg, bestRes
 }
 
 func (p *Pipeline) lookupHostCfgs(rawHost string) []listener.ListenCfg {
@@ -268,6 +291,10 @@ func (p *Pipeline) lookupHostCfgs(rawHost string) []listener.ListenCfg {
 			if cfgs, ok := hosts[h]; ok {
 				return cfgs
 			}
+		} else if p.lis.Port != "" {
+			if cfgs, ok := hosts[host+":"+p.lis.Port]; ok {
+				return cfgs
+			}
 		}
 	}
 	return p.lis.DefaultHosts()
@@ -276,6 +303,10 @@ func (p *Pipeline) lookupHostCfgs(rawHost string) []listener.ListenCfg {
 func methodAllowed(method string, allowed []string) bool {
 	for _, m := range allowed {
 		if strings.EqualFold(m, method) {
+			return true
+		}
+		// RFC 9110 §9.3.2：允许 GET 时同时放行 HEAD。
+		if strings.EqualFold(method, http.MethodHead) && strings.EqualFold(m, http.MethodGet) {
 			return true
 		}
 	}

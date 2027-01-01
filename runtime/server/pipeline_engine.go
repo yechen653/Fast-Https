@@ -48,7 +48,7 @@ func ResetStdlibPipelineMode() {
 }
 
 // UseStdlibPipeline 报告当前是否启用标准库 net/http + Nginx 固定 7 阶段管线引擎。
-// 默认关闭（返回 false），设置 FAST_HTTPS_STDLIB_PIPELINE=1 或调用 SetUseStdlibPipeline(true) 后开启。
+// 默认开启（返回 true）；设置 FAST_HTTPS_STDLIB_PIPELINE=0/false 或调用 SetUseStdlibPipeline(false) 可紧急回退旧引擎。
 func UseStdlibPipeline() bool {
 	switch stdlibPipelineMode.Load() {
 	case 1:
@@ -57,7 +57,10 @@ func UseStdlibPipeline() bool {
 		return false
 	default:
 		v := strings.TrimSpace(os.Getenv("FAST_HTTPS_STDLIB_PIPELINE"))
-		return v == "1" || strings.EqualFold(v, "true")
+		if v == "0" || strings.EqualFold(v, "false") {
+			return false
+		}
+		return true
 	}
 }
 

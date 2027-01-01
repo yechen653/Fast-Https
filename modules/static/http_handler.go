@@ -25,7 +25,7 @@ import (
 //
 // 写出层：未压缩与 Range 响应走标准库 http.ServeContent（在 StatusWriter 下命中 io.ReaderFrom / sendfile）；
 // 实时压缩响应先判 304 再按 Accept-Encoding 压缩写出。
-func ServeHTTP(cfg *listener.ListenCfg, clientIP string, w http.ResponseWriter, r *http.Request) {
+func ServeHTTP(cfg *listener.ListenCfg, clientIP string, pathMatchLoc []int, w http.ResponseWriter, r *http.Request) {
 	if cfg == nil || r == nil || r.URL == nil {
 		http.NotFound(w, r)
 		return
@@ -39,8 +39,12 @@ func ServeHTTP(cfg *listener.ListenCfg, clientIP string, w http.ResponseWriter, 
 		return
 	}
 
-	// 2. 路径穿越与根边界校验。
-	joined := filepath.Join(cfg.StaticRoot, filepath.FromSlash(reqPath))
+	// 2. 按命中的 location 前缀截取相对子路径（与旧引擎 ev.RR.OriginPath 语义一致），再做根边界校验。
+	relPath := reqPath
+	if len(pathMatchLoc) == 2 && pathMatchLoc[1] >= 0 && pathMatchLoc[1] <= len(reqPath) {
+		relPath = reqPath[pathMatchLoc[1]:]
+	}
+	joined := filepath.Join(cfg.StaticRoot, filepath.FromSlash(relPath))
 	cleanPath, inRoot := staticPathInRoot(cfg.StaticRoot, joined)
 	if !inRoot {
 		reason, rule := "path_traversal", "static_root"

@@ -41,10 +41,12 @@ func DefaultPipelineContentHandlers() map[uint16]pipeline.ContentHandler {
 	return map[uint16]pipeline.ContentHandler{
 		config.LOCAL: func(cfg *listener.ListenCfg, st *pipeline.RequestState, w http.ResponseWriter, r *http.Request) {
 			clientIP := ""
+			var matchLoc []int
 			if st != nil {
 				clientIP = st.ClientIP
+				matchLoc = st.PathMatchLoc
 			}
-			static.ServeHTTP(cfg, clientIP, w, r)
+			static.ServeHTTP(cfg, clientIP, matchLoc, w, r)
 		},
 		config.REWRITE: func(cfg *listener.ListenCfg, _ *pipeline.RequestState, w http.ResponseWriter, r *http.Request) {
 			rewrite.ServeHTTP(cfg, w, r)
